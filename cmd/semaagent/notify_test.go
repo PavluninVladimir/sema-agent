@@ -10,7 +10,7 @@ import (
 )
 
 // Номер последней показанной записи переживает перезапуск: иначе после
-// подъёма житель машины показал бы человеку вчерашнее заново.
+// подъёма агент показал бы человеку вчерашнее заново.
 func TestShownNotShownAgain(t *testing.T) {
 	home := t.TempDir()
 	n := newNotifier(home, nil)
@@ -49,5 +49,19 @@ func TestFailureNamesReason(t *testing.T) {
 	}
 	if why, _ := m["почему"].(string); why == "" {
 		t.Fatal("отказ без причины")
+	}
+}
+
+// Экран с кириллицей открывается целым: веб-клиент раскодирует его сам.
+func TestScreenURLEscapesScreen(t *testing.T) {
+	cases := map[string]string{
+		"settings:agents@мак~caps": "https://sema.example/#screen=settings:agents@%D0%BC%D0%B0%D0%BA~caps",
+		"memory~areas":             "https://sema.example/#screen=memory~areas",
+		"":                         "https://sema.example/#screen=notifications",
+	}
+	for screen, want := range cases {
+		if got := screenURL("https://sema.example/", screen); got != want {
+			t.Errorf("%q: %s, ждали %s", screen, got, want)
+		}
 	}
 }

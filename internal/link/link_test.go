@@ -73,7 +73,7 @@ func TestSaveLoadKeepsRole(t *testing.T) {
 
 // TestLoadOldIdentityWithoutRole — удостоверение, заведённое до
 // появления ролей, не должно ломать Load: роль просто пустая, а решение
-// «считать жителем машины» — дело вызывающего (main.go), не этого пакета.
+// «считать агентом» — дело вызывающего (main.go), не этого пакета.
 func TestLoadOldIdentityWithoutRole(t *testing.T) {
 	dir := t.TempDir()
 	old := Identity{Name: "старый", Cert: "c", Key: "k", Root: "r"} // Role пуст умышленно

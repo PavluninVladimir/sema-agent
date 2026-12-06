@@ -1,8 +1,8 @@
 package desk
 
-// Приложение у часов — готовый выпуск репозитория sema-mac, а не сборка
-// на месте. Житель машины сам берёт последний выпуск, сверяет SHA256SUMS,
-// кладёт бандл в <дом>/tools/SemaMac.app и раз в шесть часов проверяет,
+// Приложение — готовый выпуск репозитория sema-desk, а не сборка
+// на месте. Агент сам берёт последний выпуск, сверяет SHA256SUMS,
+// кладёт бандл в <дом>/tools/SemaDesk.app и раз в шесть часов проверяет,
 // не вышел ли новый: приложение только рисует, поэтому ставится без
 // кнопки. Выпуска не достать — уведомления идут запасным путём (osascript),
 // а значка нет, и об этом сказано в журнале.
@@ -27,14 +27,14 @@ import (
 )
 
 const (
-	// AppRepo — откуда приходит приложение у часов.
-	AppRepo  = "PavluninVladimir/sema-mac"
-	appAsset = "sema-mac.zip"
+	// AppRepo — откуда приходит приложение.
+	AppRepo  = "PavluninVladimir/sema-desk"
+	appAsset = "sema-desk.zip"
 	// имя бандла на диске — латиницей; человек видит подпись «Сёма» из
 	// Info.plist, а не имя файла
-	appName    = "SemaMac.app"
-	appVersion = "sema-mac.version"
-	appExec    = "semadesk"
+	appName    = "SemaDesk.app"
+	appVersion = "sema-desk.version"
+	appExec    = "SemaDesk"
 	// appCheckEvery — как часто спрашивать о новом выпуске.
 	appCheckEvery = 6 * time.Hour
 	// appRetry — не чаще этого после неудачи, пока приложения нет вовсе:
@@ -46,14 +46,18 @@ const (
 	maxAppBytes = 64 << 20
 )
 
-// legacyApp — бандл, который житель собирал сам через swiftc до выноса
-// приложения в sema-mac. Убирается после первой установки выпуска.
-const legacyApp = "Сёма у часов.app"
+// legacyApps — прежние бандлы приложения: собранный агентом на месте через
+// swiftc (до выноса в свой репозиторий) и выпуск под прежним именем
+// SemaMac.app (до 6 декабря 2026). Убираются после установки выпуска.
+var legacyApps = []string{"Сёма у часов.app", "SemaMac.app"}
+
+// legacyFiles — их спутники: исходник местной сборки и номер прежнего выпуска.
+var legacyFiles = []string{"desk.swift", "sema-mac.version"}
 
 // lsregister — им система узнаёт о приложении, положенном на место.
 const lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
-// apps — установка и обновление приложения у часов.
+// apps — установка и обновление приложения.
 type apps struct {
 	home   string
 	client *update.Client
@@ -88,13 +92,13 @@ func (a *apps) installed() string {
 }
 
 // Binary — путь к бинарнику приложения; приложения нет — ставит
-// последний выпуск. SEMA_MAC_APP (путь к .app) — сборка для разработки,
-// её житель не трогает и не обновляет.
+// последний выпуск. SEMA_DESK_APP (путь к .app) — сборка для разработки,
+// её агент не трогает и не обновляет.
 func (a *apps) Binary(ctx context.Context) (string, error) {
-	if dev := os.Getenv("SEMA_MAC_APP"); dev != "" {
+	if dev := os.Getenv("SEMA_DESK_APP"); dev != "" {
 		bin := appBinary(dev)
 		if _, err := os.Stat(bin); err != nil {
-			return "", fmt.Errorf("SEMA_MAC_APP: %w", err)
+			return "", fmt.Errorf("SEMA_DESK_APP: %w", err)
 		}
 		return bin, nil
 	}
@@ -105,44 +109,69 @@ func (a *apps) Binary(ctx context.Context) (string, error) {
 	if !a.failed.IsZero() && time.Since(a.failed) < appRetry {
 		err := a.failErr
 		a.mu.Unlock()
-		return "", err
+		return a.legacyOr(err)
 	}
 	a.mu.Unlock()
 	if _, _, err := a.Refresh(ctx); err != nil {
 		a.mu.Lock()
 		a.failed, a.failErr = time.Now(), err
 		a.mu.Unlock()
-		return "", err
+		return a.legacyOr(err)
 	}
 	return appBinary(a.appPath()), nil
+}
+
+// legacyOr — Sema Desk не поставился (выпуска ещё нет, сети нет), а
+// прежнее приложение SemaMac.app лежит на месте: пусть работает оно, чем
+// никакого значка. Уберётся само после установки Sema Desk.
+func (a *apps) legacyOr(err error) (string, error) {
+	old := filepath.Join(a.tools(), "SemaMac.app", "Contents", "MacOS", "semadesk")
+	if _, serr := os.Stat(old); serr == nil {
+		return old, nil
+	}
+	return "", err
 }
 
 // Refresh — спросить последний выпуск и поставить, если он новее
 // поставленного. Возвращает номер и true, если поставлен новый.
 func (a *apps) Refresh(ctx context.Context) (string, bool, error) {
-	if os.Getenv("SEMA_MAC_APP") != "" {
+	if os.Getenv("SEMA_DESK_APP") != "" {
 		return "", false, nil
 	}
 	rel, err := a.client.Latest(ctx)
 	if err != nil {
-		return "", false, fmt.Errorf("приложение у часов: %w", err)
+		return "", false, fmt.Errorf("приложение: %w", err)
 	}
 	have := a.installed()
 	if have != "" && !update.Newer(rel.Version, have) {
 		return have, false, nil
 	}
 	if err := a.install(ctx, rel); err != nil {
-		return have, false, fmt.Errorf("приложение у часов %s: %w", rel.Version, err)
+		return have, false, fmt.Errorf("приложение %s: %w", rel.Version, err)
 	}
 	a.mu.Lock()
 	a.failed, a.failErr = time.Time{}, nil
 	a.mu.Unlock()
 	if have == "" {
-		log.Printf("приложение у часов: поставлено %s", rel.Version)
+		log.Printf("приложение: поставлено %s", rel.Version)
 	} else {
-		log.Printf("приложение у часов: %s → %s", have, rel.Version)
+		log.Printf("приложение: %s → %s", have, rel.Version)
 	}
 	return rel.Version, true, nil
+}
+
+// Check — последний выпуск и новее ли он поставленного, без установки:
+// так работает «Обновлять само», когда его сняли.
+func (a *apps) Check(ctx context.Context) (string, bool, error) {
+	if os.Getenv("SEMA_DESK_APP") != "" {
+		return "", false, nil
+	}
+	rel, err := a.client.Latest(ctx)
+	if err != nil {
+		return "", false, fmt.Errorf("приложение: %w", err)
+	}
+	have := a.installed()
+	return rel.Version, have == "" || update.Newer(rel.Version, have), nil
 }
 
 // install — скачать, сверить, распаковать рядом и заменить одним
@@ -158,7 +187,7 @@ func (a *apps) install(ctx context.Context, rel update.Release) error {
 		return err
 	}
 	defer os.Remove(archive)
-	stage, err := os.MkdirTemp(a.tools(), ".sema-mac-new-")
+	stage, err := os.MkdirTemp(a.tools(), ".sema-desk-new-")
 	if err != nil {
 		return err
 	}
@@ -198,18 +227,23 @@ func (a *apps) install(ctx context.Context, rel update.Release) error {
 	return nil
 }
 
-// dropLegacy — убрать бандл, собранный на месте до выноса приложения, и
-// его исходник: иначе в настройках уведомлений висели бы два «Сёмы».
+// dropLegacy — убрать прежние бандлы и их спутников: иначе в настройках
+// уведомлений висели бы два «Сёмы». Работающий из прежнего бандла
+// процесс доживает до перезапуска помощника: файлы ему уже не нужны.
 func (a *apps) dropLegacy() {
-	legacy := filepath.Join(a.tools(), legacyApp)
-	if _, err := os.Stat(legacy); err != nil {
-		return
+	for _, name := range legacyApps {
+		legacy := filepath.Join(a.tools(), name)
+		if _, err := os.Stat(legacy); err != nil {
+			continue
+		}
+		if runtime.GOOS == "darwin" {
+			_ = exec.Command(lsregister, "-u", legacy).Run()
+		}
+		_ = os.RemoveAll(legacy)
 	}
-	if runtime.GOOS == "darwin" {
-		_ = exec.Command(lsregister, "-u", legacy).Run()
+	for _, name := range legacyFiles {
+		_ = os.Remove(filepath.Join(a.tools(), name))
 	}
-	_ = os.RemoveAll(legacy)
-	_ = os.Remove(filepath.Join(a.tools(), "desk.swift"))
 }
 
 // unpackApp — распаковать архив выпуска в каталог dst. В архиве один
@@ -341,7 +375,7 @@ func lsRegister(app string) {
 		return
 	}
 	if out, err := exec.Command(lsregister, "-f", app).CombinedOutput(); err != nil {
-		log.Printf("приложение у часов: бандл не зарегистрирован (%v: %s) — уведомления может не пустить Центр уведомлений",
+		log.Printf("приложение: бандл не зарегистрирован (%v: %s) — уведомления может не пустить Центр уведомлений",
 			err, clip(string(out), 200))
 	}
 }

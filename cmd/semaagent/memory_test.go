@@ -142,7 +142,7 @@ func call(t *testing.T, s any, name string, args map[string]any) string {
 	return out.Content[0].Text
 }
 
-// Выкат Сёмы посреди работы: провод рвётся, житель машины перезванивает,
+// Выкат Сёмы посреди работы: провод рвётся, агент перезванивает,
 // вопрос повторяется. Клиент разницы не видит — он получает ответ, а не
 // «памяти нет».
 func TestSurvivesSemaRedeploy(t *testing.T) {

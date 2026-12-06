@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// Строки из настоящего журнала жителя ложатся в свой раздел и уровень.
+// Строки из настоящего журнала агента ложатся в свой раздел и уровень.
 func TestClassifyRealLines(t *testing.T) {
 	cases := []struct{ text, section, level string }{
 		{"связь с Сёмой установлена: sema.local:8766", SectionLink, LevelOK},
@@ -23,12 +23,12 @@ func TestClassifyRealLines(t *testing.T) {
 		{"языковой сервер остановлен: тишина", SectionCode, LevelOK},
 		{"обновление: ставлю 1.0.2 вместо 1.0.1 (launchd:org.example.semaagent)", SectionUpdate, LevelOK},
 		{"обновление 1.0.1 → 1.0.2 не вышло: сумма не сошлась", SectionUpdate, LevelError},
-		{"приложение у часов: поставлено 1.0.0", SectionUpdate, LevelOK},
-		{"приложение у часов 1.0.0 на связи (протокол 1)", SectionNotify, LevelOK},
+		{"приложение: поставлено 1.0.0", SectionUpdate, LevelOK},
+		{"приложение 1.0.0 на связи (протокол 1)", SectionNotify, LevelOK},
 		{"уведомления: показал пропущенное: 3", SectionNotify, LevelOK},
 		{"значок: помощник не показал (помощник молчит), показываю системой", SectionNotify, LevelError},
 		{"шлюз: закрыл 1.2.3.4 на 10m — 5 неудачных входов подряд", SectionGate, LevelWarn},
-		// роль житель шлюзом не бывает: эта строка на каждом старте и не беда
+		// роль агент шлюзом не бывает: эта строка на каждом старте и не беда
 		{"способность \"шлюз\" не объявлена Сёме: способность не положена роли «житель»", SectionLink, LevelOK},
 		{"что-то новое", SectionOther, LevelOK},
 	}
@@ -36,6 +36,32 @@ func TestClassifyRealLines(t *testing.T) {
 		sec, lvl := Classify(c.text)
 		if sec != c.section || lvl != c.level {
 			t.Errorf("%q: %s/%s, ждали %s/%s", c.text, sec, lvl, c.section, c.level)
+		}
+	}
+}
+
+// Ошибка, которая чинится настройкой, несёт экран, где её чинят; обрыв
+// связи — нет: настройкой его не исправить.
+func TestFixForRealLines(t *testing.T) {
+	cases := []struct{ text, screen string }{
+		{"заметка от «Codex» в /repo не дошла: память Сёмы не ответила: заметка не сохранена: области памяти не выданы", ScreenMemoryAreas},
+		{`принципы из /repo/CLAUDE.md не дошли до Сёмы: область памяти "код" не выдана — выдать можно на экране «Память»`, ScreenMemoryAreas},
+		{"уведомления: пропущенное не спросили: способность «уведомления» агенту «мак» не разрешена — включите её на экране «Агенты»", "settings:agents@мак~caps"},
+		{"уведомления: пропущенное не спросили: Сёма не отвечает на «уведомления.лента»: агенту доступна только память", ScreenAgents},
+		{"значок: помощник не показал (Notifications are not allowed for this application), показываю системой", ScreenMacNotifying},
+		{"связь с Сёмой: dial tcp: lookup sema.local: no such host (попробую через 2s)", ""},
+		{"заметка от «Codex» в /repo не дошла: память недоступна: связи с Сёмой нет уже 30s", ""},
+	}
+	for _, c := range cases {
+		got := ""
+		if f := FixFor(c.text); f != nil {
+			got = f.Screen
+			if f.Label == "" {
+				t.Errorf("%q: кнопка без подписи", c.text)
+			}
+		}
+		if got != c.screen {
+			t.Errorf("%q: экран %q, ждали %q", c.text, got, c.screen)
 		}
 	}
 }

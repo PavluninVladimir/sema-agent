@@ -3,7 +3,7 @@ package main
 // Принципы проекта из CLAUDE.md зонтика — в память Сёмы ссылками.
 //
 // Абзацы «Архитектуры» и «Правил проекта» называют пути в коде
-// (`api/ui.go`, `engine/queue.go`, `internal/web`). Житель видит файл и
+// (`api/ui.go`, `engine/queue.go`, `internal/web`). Агент видит файл и
 // репозитории, Сёма — нет: разбор здесь, хранение там. В память едет не
 // абзац, а одна строка — первое предложение, заголовок абзаца и отпечаток
 // текста; по отпечатку Сёма решает, что нового, что переписано, что
@@ -202,7 +202,7 @@ func firstSentence(para string) string {
 
 // umbrellaResolver — где искать пути из CLAUDE.md зонтика: сам зонтик,
 // репозитории под ним (с их `internal/`: абзацы пишут `engine/queue.go`,
-// а лежит он в `server/internal/engine/`) и соседний репозиторий жителя.
+// а лежит он в `server/internal/engine/`) и соседний репозиторий агента.
 func umbrellaResolver(root string) resolver {
 	var repos []string
 	if entries, err := os.ReadDir(root); err == nil {

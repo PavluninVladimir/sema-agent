@@ -1,12 +1,12 @@
 #!/bin/sh
-# Установка жителя машины на маке по записанному порядку. Тот же порядок,
+# Установка агента на маке по записанному порядку. Тот же порядок,
 # что на Linux (deploy/README.md), только служба — launchd.
 #
 #   ./deploy/install-mac.sh [адрес-Сёмы]     # по умолчанию sema.local:8766
 #
 # Метка службы launchd — SEMA_AGENT_LABEL (по умолчанию org.example.semaagent).
-# Служба жителя, поставленная раньше под другой меткой (имя кончается на
-# .semaagent), снимается: два жителя на одной машине делили бы одну дверь
+# Служба агента, поставленная раньше под другой меткой (имя кончается на
+# .semaagent), снимается: два агента на одной машине делили бы одну дверь
 # и одно удостоверение.
 #
 # Ставит бинарник в ~/.local/bin, разворачивает шаблон plist с настоящими
@@ -49,7 +49,7 @@ plutil -lint "$PLIST"
 # И ждать, пока служба действительно ушла: bootout возвращается раньше, чем
 # launchd её убрал, и следующий bootstrap падает с «Input/output error» —
 # после чего службы нет ни старой, ни новой. Наступали 27 сентября 2026.
-# прежняя служба жителя под другой меткой — снять, иначе их станет две
+# прежняя служба агента под другой меткой — снять, иначе их станет две
 for old in $(launchctl list | awk '{print $3}' | grep '\.semaagent$' | grep -vx "$LABEL" || true); do
 	echo "снимаю прежнюю службу $old"
 	launchctl bootout "gui/$(id -u)/$old" 2>/dev/null || true
@@ -73,4 +73,4 @@ sleep 3
 launchctl print "gui/$(id -u)/$LABEL" | grep -E '^[[:space:]]+(state|pid) ' || true
 echo "журнал: tail -f $HOME/.sema-agent/agent.log"
 echo "нет удостоверения? получите одноразовый код на экране «Агенты» и:"
-echo "  $HOME/.local/bin/semaagent -enroll <код> -role житель -sema http://sema.local:8765"
+echo "  $HOME/.local/bin/semaagent -enroll <код> -role агент -sema http://sema.local:8765"

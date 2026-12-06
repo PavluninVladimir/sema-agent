@@ -1,6 +1,6 @@
 package main
 
-// Уведомления Сёмы на этой машине: он зовёт по проводу, житель машины
+// Уведомления Сёмы на этой машине: он зовёт по проводу, агент
 // показывает и отвечает, показал ли. Пропущенное за время сна ноутбука
 // он добирает сам при подключении — push по проводу этого не покрывает,
 // а терять записи нельзя.
@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,7 +22,7 @@ import (
 	semalink "github.com/PavluninVladimir/sema-agent/internal/link"
 )
 
-// notifier — показ уведомлений и значок у часов.
+// notifier — показ уведомлений и значок в строке меню.
 type notifier struct {
 	desk *desk.Desk
 	conn *semalink.Conn
@@ -31,7 +32,7 @@ type notifier struct {
 	last int64 // номер последней показанной записи
 }
 
-// deskState — что житель машины помнит между запусками. Сёма помнит
+// deskState — что агент помнит между запусками. Сёма помнит
 // доставку, но не то, что человек увидел на этой машине.
 type deskState struct {
 	Last int64 `json:"последняя"`
@@ -52,7 +53,7 @@ func newNotifier(home string, conn *semalink.Conn) *notifier {
 	return n
 }
 
-// Start — поднять рабочий стол: значок у часов и помощника.
+// Start — поднять рабочий стол: значок в строке меню и помощника.
 func (n *notifier) Start() { n.desk.Start() }
 
 // save — номер последней показанной записи. Двигается только после
@@ -143,7 +144,7 @@ func (n *notifier) catchUp() {
 }
 
 // open — нажали на уведомление или на пункт меню: открываем нужное в
-// браузере. Житель машины сам ничего не выполняет — только показывает.
+// браузере. Агент сам ничего не выполняет — только показывает.
 func (n *notifier) open(screen string) {
 	if screen == "$журнал" {
 		_ = exec.Command("/usr/bin/open", filepath.Join(n.home, "agent.log")).Run()
@@ -154,10 +155,17 @@ func (n *notifier) open(screen string) {
 		log.Printf("уведомления: адрес Сёмы неизвестен, открывать нечего")
 		return
 	}
+	_ = exec.Command("/usr/bin/open", screenURL(addr, screen)).Run()
+}
+
+// screenURL — адрес экрана Сёмы в браузере. Экран экранируется: в нём
+// бывает кириллица («settings:agents@мак~caps»), а веб-клиент читает его
+// из адреса через decodeURIComponent. Пусто — «Уведомления».
+func screenURL(addr, screen string) string {
 	if screen == "" {
 		screen = "notifications"
 	}
-	_ = exec.Command("/usr/bin/open", addr+"/#screen="+screen).Run()
+	return strings.TrimRight(addr, "/") + "/#screen=" + url.PathEscape(screen)
 }
 
 // reconnect — «Переподключиться» из меню: рвём соединение, провод
@@ -167,7 +175,7 @@ func (n *notifier) reconnect() {
 	n.conn.Reconnect()
 }
 
-// linkState — связь появилась или пропала: значок у часов говорит ровно
+// linkState — связь появилась или пропала: значок в строке меню говорит ровно
 // об этом, а появление связи повод добрать пропущенное.
 func (n *notifier) linkState(up bool, why string) {
 	n.desk.Link(up, time.Now(), why)
