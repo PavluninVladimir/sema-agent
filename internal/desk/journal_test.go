@@ -16,6 +16,7 @@ func TestClassifyRealLines(t *testing.T) {
 		{"связь с Сёмой: dial tcp4 192.0.2.34:8766: connect: connection refused (попробую через 2s)", SectionLink, LevelWarn},
 		{"связь с Сёмой: на пинг нет ответа 30s — закрываю соединение", SectionLink, LevelWarn},
 		{"местная дверь агента: /Users/x/.sema-agent/agent.sock", SectionLink, LevelOK},
+		{"адрес Сёмы для браузера: https://sema.example.org", SectionLink, LevelOK},
 		{"заметка от «Codex» в /repo/mikrotik: 58 знаков", SectionMemory, LevelOK},
 		{"заметка от «Claude Code» в /repo/sema не дошла: память Сёмы не ответила: заметка не сохранена: области памяти не выданы", SectionMemory, LevelError},
 		{"память: memory_recall от «pi» в /repo — 1200 знаков", SectionMemory, LevelOK},

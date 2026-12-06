@@ -261,9 +261,19 @@ func (n *notifier) learnAddress(key string, conn *semalink.Conn) {
 	var res struct {
 		Addr string `json:"адрес"`
 	}
+	addr := ""
 	if json.Unmarshal(raw, &res) == nil {
-		n.desk.SemaAddress(key, strings.TrimSpace(res.Addr))
+		addr = strings.TrimSpace(res.Addr)
 	}
+	if addr == "" {
+		return
+	}
+	// строка в журнале — только когда адрес сменился: связь рвётся и
+	// возвращается часто, а человеку важно, куда открывается Сёма
+	if n.desk.SemaAddr(key) != addr {
+		log.Printf("адрес Сёмы%s для браузера: %s", fromSema(key), addr)
+	}
+	n.desk.SemaAddress(key, addr)
 }
 
 // semasChanged — состав Сём для окна.
