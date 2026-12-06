@@ -1,6 +1,8 @@
 package desk
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -132,5 +134,45 @@ func TestReadJournalKeepsNewest(t *testing.T) {
 	entries, _, _, err := ReadJournal(path, -1, 10)
 	if err != nil || len(entries) != 10 || entries[9].Section != SectionLink {
 		t.Fatalf("%d записей, последняя %+v, %v", len(entries), entries[len(entries)-1], err)
+	}
+}
+
+// Строка, которую macOS пишет от имени приложения, получает время и
+// раздел, а не ложится без времени в «Прочее».
+func TestParseJournalAppleLines(t *testing.T) {
+	got := ParseJournal(strings.NewReader("2026-12-06 20:11:37.164 SemaDesk[20018:23391769] WARNING: Application performed a reentrant operation in its NSTableView delegate.\n"))
+	if len(got) != 1 {
+		t.Fatalf("записей %d", len(got))
+	}
+	e := got[0]
+	if e.At != "2026-12-06 20:11:37" || e.Section != SectionNotify || e.Level != LevelWarn ||
+		!strings.HasPrefix(e.Text, "приложение: WARNING: Application performed") {
+		t.Fatalf("%+v", e)
+	}
+}
+
+// Вывод приложения ложится в журнал агента своими строками: куски склеиваются
+// по концу строки, отметка macOS снимается, подпись «приложение:» ставится.
+func TestAppLogWritesLines(t *testing.T) {
+	var buf bytes.Buffer
+	prev, flags := log.Writer(), log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(log.LstdFlags)
+	defer func() { log.SetOutput(prev); log.SetFlags(flags) }()
+
+	a := &appLog{}
+	_, _ = a.Write([]byte("2026-12-06 20:11:37.164 SemaDesk[1:2] WARN"))
+	_, _ = a.Write([]byte("ING: раз\n\nдва\n"))
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("строк %d: %q", len(lines), buf.String())
+	}
+	for i, want := range []string{"приложение: WARNING: раз", "приложение: два"} {
+		if !strings.HasSuffix(lines[i], want) || strings.Contains(lines[i], "SemaDesk[") {
+			t.Errorf("строка %d: %q", i, lines[i])
+		}
+		if got := ParseJournal(strings.NewReader(lines[i] + "\n")); len(got) != 1 || got[0].At == "" {
+			t.Errorf("строка %d без времени после разбора: %+v", i, got)
+		}
 	}
 }

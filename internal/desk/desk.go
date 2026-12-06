@@ -15,6 +15,7 @@ package desk
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -366,7 +367,7 @@ func (d *Desk) runHelper() error {
 	if err != nil {
 		return err
 	}
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = &appLog{}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -488,5 +489,38 @@ func (d *Desk) fromHelper(line []byte) {
 		case "проверить обновления":
 			go d.checkAll()
 		}
+	}
+}
+
+// appLog — поток ошибок приложения построчно в журнал агента: со временем
+// и подписью «приложение:». Раньше поток шёл в файл как есть, и окно
+// журнала показывало такие строки без времени, в «Прочем».
+type appLog struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (a *appLog) Write(p []byte) (int, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.buf = append(a.buf, p...)
+	for {
+		i := bytes.IndexByte(a.buf, '\n')
+		if i < 0 {
+			break
+		}
+		a.line(string(a.buf[:i]))
+		a.buf = a.buf[i+1:]
+	}
+	if len(a.buf) > 64<<10 { // строка без конца — не копим бесконечно
+		a.line(string(a.buf))
+		a.buf = nil
+	}
+	return len(p), nil
+}
+
+func (a *appLog) line(s string) {
+	if s = strings.TrimSpace(s); s != "" {
+		log.Printf("приложение: %s", appText(s))
 	}
 }
