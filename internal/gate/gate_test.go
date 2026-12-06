@@ -716,3 +716,18 @@ func TestAppIconsKnown(t *testing.T) {
 		}
 	}
 }
+
+// Отчёты CSP, переход «Под рукой» и замеры скорости: без них в списке
+// снаружи 404, а у самого Сёмы всё зелёно — отчёты и замеры молча не доходят.
+func TestUXAuditPathsKnown(t *testing.T) {
+	for _, p := range []string{"/api/csp-report", "/api/ui/jump", "/api/vitals"} {
+		if !Known(p) {
+			t.Errorf("%s: шлюз не пускает ручку Сёмы", p)
+		}
+	}
+	for _, p := range []string{"/api/vitals/", "/api/ui/jump/x", "/api/csp"} {
+		if Known(p) {
+			t.Errorf("%s: шлюз пускает лишнее рядом с новыми ручками", p)
+		}
+	}
+}
