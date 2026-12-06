@@ -13,7 +13,7 @@ import (
 // подъёма агент показал бы человеку вчерашнее заново.
 func TestShownNotShownAgain(t *testing.T) {
 	home := t.TempDir()
-	n := newNotifier(home, nil)
+	n := newNotifier(home)
 	n.save(12)
 	n.save(7) // назад не двигаемся: 7 показали раньше 12
 
@@ -25,7 +25,7 @@ func TestShownNotShownAgain(t *testing.T) {
 	if json.Unmarshal(raw, &st) != nil || st.Last != 12 {
 		t.Fatalf("состояние не то: %s", raw)
 	}
-	again := newNotifier(home, nil)
+	again := newNotifier(home)
 	if again.last != 12 {
 		t.Fatalf("после перезапуска забыли показанное: %d", again.last)
 	}

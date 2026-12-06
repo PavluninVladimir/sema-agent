@@ -36,6 +36,9 @@ type Card struct {
 	Text   string `json:"text"`
 	Level  string `json:"level"`
 	Screen string `json:"screen"`
+	// Sema — из какой Сёмы запись (ключ, "" — главная): ставит агент,
+	// чтобы нажатие открыло экран там, откуда она пришла
+	Sema string `json:"-"`
 }
 
 // Desk — рабочий стол машины: значок, меню и уведомления.
@@ -64,6 +67,10 @@ type Desk struct {
 	helper  bool                 // помощник запущен и отвечает
 	told    bool                 // про отсутствие помощника уже сказали
 	version string               // версия приложения из его «привет»
+	// seq — свой номер уведомления для приложения: у каждой Сёмы своя
+	// нумерация, и номера двух Сём совпадали бы
+	seq     int64
+	actions Actions
 }
 
 // appProtocol — номер разговора с приложением, который понимает агент.
@@ -87,6 +94,10 @@ type state struct {
 	AgentNewer string `json:"агент_новая,omitempty"`
 	AgentPage  string `json:"агент_экран,omitempty"`
 	UpdateErr  string `json:"обновление_ошибка,omitempty"`
+	// несколько Сём: список, назначения папок и ход подключения из окна
+	Semas   []SemaView   `json:"сёмы"`
+	Folders []FolderView `json:"папки"`
+	Adding  *AddView     `json:"подключение,omitempty"`
 }
 
 type shown struct {
@@ -100,7 +111,8 @@ func New(home string, open func(screen string), reconnect func()) *Desk {
 	p := loadPrefs(home)
 	return &Desk{home: home, open: open, reconnect: reconnect, apps: newApps(home),
 		logPath: filepath.Join(home, "agent.log"), prefs: p,
-		waiting: map[int64]chan shown{}, state: state{Kind: "состояние", AppAuto: p.AppAuto}}
+		waiting: map[int64]chan shown{}, state: state{Kind: "состояние", AppAuto: p.AppAuto,
+			Semas: []SemaView{}, Folders: []FolderView{}}}
 }
 
 // Start — поднять помощника и следить за выпусками приложения. Отдельно
@@ -189,12 +201,14 @@ func (d *Desk) showByHelper(c Card) error {
 		return fmt.Errorf("помощник не запущен")
 	}
 	ch := make(chan shown, 1)
-	d.waiting[c.ID] = ch
-	err := d.write(map[string]any{"вид": "уведомление", "id": c.ID, "заголовок": c.Title,
-		"текст": c.Text, "уровень": c.Level, "экран": c.Screen})
+	d.seq++
+	id := d.seq
+	d.waiting[id] = ch
+	err := d.write(map[string]any{"вид": "уведомление", "id": id, "заголовок": c.Title,
+		"текст": c.Text, "уровень": c.Level, "экран": c.Screen, "сёма": c.Sema, "запись": c.ID})
 	d.mu.Unlock()
 	if err != nil {
-		d.forget(c.ID)
+		d.forget(id)
 		return err
 	}
 	select {
@@ -204,7 +218,7 @@ func (d *Desk) showByHelper(c Card) error {
 		}
 		return nil
 	case <-time.After(10 * time.Second):
-		d.forget(c.ID)
+		d.forget(id)
 		return fmt.Errorf("помощник молчит")
 	}
 }
@@ -240,33 +254,13 @@ func clip(s string, n int) string {
 }
 
 // Link — состояние провода к Сёме: значок и меню говорят одно и то же.
-func (d *Desk) Link(up bool, since time.Time, why string) {
-	d.mu.Lock()
-	d.state.Link = up
-	d.state.Err = why
-	if !since.IsZero() {
-		d.state.Since = since.Format("15:04")
-	}
-	d.mu.Unlock()
-	d.push()
-}
+func (d *Desk) Link(up bool, since time.Time, why string) { d.SemaLink("", up, since, why) }
 
 // Count — сколько записей ждёт человека: точка у значка и число в меню.
-func (d *Desk) Count(n int) {
-	d.mu.Lock()
-	d.state.Wait = n
-	d.mu.Unlock()
-	d.push()
-}
+func (d *Desk) Count(n int) { d.SemaCount("", n) }
 
 // Address — адрес Сёмы в браузере: по нему открываются экраны.
-func (d *Desk) Address(addr string) {
-	d.mu.Lock()
-	d.state.Addr = addr
-	d.address = addr
-	d.mu.Unlock()
-	d.push()
-}
+func (d *Desk) Address(addr string) { d.SemaAddress("", addr) }
 
 // sendJournal — ответ окну журнала: записи после смещения и новое
 // смещение. Читается файл в стороне от трубы: большой журнал не должен
@@ -420,6 +414,13 @@ func (d *Desk) fromHelper(line []byte) {
 		Limit  int    `json:"сколько"`
 		// AppAuto — «Обновлять само» из окна настроек
 		AppAuto *bool `json:"приложение_само"`
+		// несколько Сём: чья запись или пункт, подключение и папки
+		Sema     string `json:"сёма"`
+		Key      string `json:"ключ"`
+		Addr     string `json:"адрес"`
+		Code     string `json:"код"`
+		LinkAddr string `json:"провод"`
+		Path     string `json:"путь"`
 	}
 	if err := json.Unmarshal(line, &msg); err != nil {
 		return
@@ -449,9 +450,20 @@ func (d *Desk) fromHelper(line []byte) {
 			ch <- shown{OK: msg.OK, Why: msg.Why}
 		}
 	case "нажали":
-		if d.open != nil {
+		d.mu.Lock()
+		open := d.actions.Open
+		d.mu.Unlock()
+		if open != nil {
+			open(msg.Sema, msg.Screen)
+		} else if d.open != nil {
 			d.open(msg.Screen)
 		}
+	case "добавить сёму":
+		go d.addSema(msg.Addr, msg.Code, msg.LinkAddr)
+	case "убрать сёму":
+		go d.removeSema(msg.Key)
+	case "папка":
+		go d.setFolder(msg.Path, msg.Sema)
 	case "настройка":
 		if msg.AppAuto != nil {
 			d.setAppAuto(*msg.AppAuto)
@@ -459,7 +471,12 @@ func (d *Desk) fromHelper(line []byte) {
 	case "пункт":
 		switch msg.What {
 		case "переподключиться":
-			if d.reconnect != nil {
+			d.mu.Lock()
+			again := d.actions.Reconnect
+			d.mu.Unlock()
+			if again != nil {
+				again(msg.Sema)
+			} else if d.reconnect != nil {
 				d.reconnect()
 			}
 		case "журнал":

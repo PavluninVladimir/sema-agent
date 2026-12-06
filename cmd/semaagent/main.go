@@ -19,6 +19,8 @@
 //	semaagent                                   # для агента разработки: сам найдёт демона
 //	semaagent -enroll <код> -role агент         # разово: получить удостоверение
 //	semaagent -link sema.local:8766              # агент-демон: провод к Сёме и местная дверь
+//	semaagent -daemon                            # то же, адреса Сём — из их sema.json
+//	semaagent -enroll <код> -sema <адрес> -add   # подключить ещё одну Сёму
 //	semaagent -gate-sema 0.0.0.0:8767 \          # шлюз: ждёт звонка Сёмы на один порт
 //	          -gate-http 127.0.0.1:8770 \        #   и принимает браузеры из петли, за nginx
 //	          -gate-domain sema.example.org
@@ -45,6 +47,7 @@ import (
 	"github.com/PavluninVladimir/sema-agent/internal/gate"
 	semalink "github.com/PavluninVladimir/sema-agent/internal/link"
 	"github.com/PavluninVladimir/sema-agent/internal/lsp"
+	"github.com/PavluninVladimir/sema-agent/internal/semas"
 	"github.com/PavluninVladimir/sema-agent/internal/update"
 )
 
@@ -117,8 +120,11 @@ func defaultHome() string {
 // только после перезагрузки машины.
 type agentFlags struct {
 	enroll, role, sema, link, home, hook, who *string
-	maxServers, idleMin                       *int
-	knowledgeMs                               *int
+	// daemon — быть демоном без -link: адреса Сём в их sema.json;
+	// add — -enroll подключает ещё одну Сёму, а не заменяет главную
+	daemon, add         *bool
+	maxServers, idleMin *int
+	knowledgeMs         *int
 	// шлюз: два адреса, и путать их нельзя. gateSema — публичный порт,
 	// куда звонит Сёма (единственное, что открывают на домашнем роутере);
 	// gateHTTP — петля, откуда берёт запросы край (nginx).
@@ -133,10 +139,13 @@ type agentFlags struct {
 
 func newFlags(fs *flag.FlagSet) *agentFlags {
 	return &agentFlags{
-		enroll:      fs.String("enroll", "", "одноразовый код приглашения от Сёмы: получить удостоверение и выйти"),
-		role:        fs.String("role", string(RoleResident), "роль, которую агент просит себе при входе по приглашению: агент или шлюз"),
-		sema:        fs.String("sema", "http://127.0.0.1:8765", "адрес Сёмы для входа по приглашению"),
-		link:        fs.String("link", "", "адрес Сёмы для постоянной связи, например 127.0.0.1:8766"),
+		enroll: fs.String("enroll", "", "одноразовый код приглашения от Сёмы: получить удостоверение и выйти"),
+		role:   fs.String("role", string(RoleResident), "роль, которую агент просит себе при входе по приглашению: агент или шлюз"),
+		sema:   fs.String("sema", "http://127.0.0.1:8765", "адрес Сёмы для входа по приглашению"),
+		link:   fs.String("link", "", "адрес провода главной Сёмы, например 127.0.0.1:8766; пусто — из её sema.json"),
+		daemon: fs.Bool("daemon", false, "быть демоном: провода ко всем подключённым Сёмам и местная дверь. "+
+			"Без единой Сёмы демон живёт и ждёт подключения"),
+		add:         fs.Bool("add", false, "с -enroll: подключить ещё одну Сёму (первая подключённая становится главной)"),
 		home:        fs.String("home", defaultHome(), "где хранить удостоверение агента"),
 		hook:        fs.String("hook", "", "вид события хука: session-start, note, session-end, subagent-note"),
 		who:         fs.String("agent", "Claude Code", "кто спрашивает память: Claude Code, Codex"),
@@ -197,12 +206,33 @@ func main() {
 		if !ok {
 			log.Fatalf("роль %q не распознана: агент или шлюз", *roleFlag)
 		}
+		if *f.add {
+			s, err := semas.Add(*home, semas.AddInput{Addr: *sema, Code: *enroll, Link: *link,
+				Role: string(role), Can: capabilitiesFor(role)}, semalink.Enroll)
+			if err != nil {
+				log.Fatalf("подключение Сёмы: %v", err)
+			}
+			log.Printf("Сёма %s подключена: агент «%s», провод %s; демон поднимет его в течение полуминуты",
+				s.Name(), s.ID.Name, s.Link)
+			return
+		}
 		id, err := semalink.Enroll(*sema, *enroll, string(role), capabilitiesFor(role))
 		if err != nil {
 			log.Fatalf("вход по приглашению: %v", err)
 		}
 		if err := semalink.Save(*home, id); err != nil {
 			log.Fatalf("удостоверение не сохранилось: %v", err)
+		}
+		// адрес Сёмы рядом с удостоверением: демону с -daemon флаг -link
+		// не нужен, а окно открывает экраны там
+		if addr, err := semas.NormalizeAddr(*sema); err == nil {
+			linkAddr := *link
+			if linkAddr == "" {
+				linkAddr = semas.LinkFor(addr)
+			}
+			if err := semas.SaveConf(*home, semas.Conf{Addr: addr, Link: linkAddr}); err != nil {
+				log.Printf("адрес Сёмы не сохранился: %v", err)
+			}
 		}
 		if id.Role != string(role) {
 			// человек выбрал роль там, где выдавал код, — и его слово
@@ -221,7 +251,7 @@ func main() {
 	// демон — тот, кто держит провод к Сёме: он же открывает местную
 	// дверь остальным. У шлюза провод тот же, но звонит по нему Сёма,
 	// поэтому флага -link у него нет вовсе — демоном его делает -gate-sema
-	daemon := *link != "" || *f.gateSema != ""
+	daemon := *link != "" || *f.gateSema != "" || *f.daemon
 	var door net.Listener
 	if daemon {
 		l, err := listenLocal(sock)
@@ -264,7 +294,8 @@ func main() {
 	// демон живёт сетью: разговор по stdio ведём заодно, но выход из него
 	// (а он случается сразу, если агента запустили в фоне) не должен
 	// ронять демона
-	// постоянная связь с Сёмой: звоним сами и держим соединение
+	// постоянная связь с Сёмой: звоним сами и держим соединение. Сём
+	// бывает несколько (fleet.go): у каждой свой провод
 	var toSema memoryCaller
 	var conn *semalink.Conn
 	// шлюз держит тот же провод, но соединение по нему открывает Сёма:
@@ -274,31 +305,63 @@ func main() {
 		log.Fatalf("шлюзовая этой роли не положена: роль «%s». "+
 			"Шлюза заводят своим приглашением — роль выбирается там, где Сёма выдаёт код", role)
 	}
-	if *link != "" || asGateway {
+	// обновление не способность: методы есть у любой роли, а что
+	// ставить, решает агент — последний выпуск со сверкой суммы
+	var checker *update.Checker
+	if daemon {
+		checker = newChecker(f, *home)
+		go checker.Loop(context.Background())
+	}
+	switch {
+	case asGateway:
 		if !hasIdentity {
 			log.Fatalf("нет удостоверения в %s: получите его по приглашению (-enroll <код>)", *home)
 		}
-		// обработчики способности «код» идут по проводу, только когда роль
-		// её вообще допускает — иначе Сёма получил бы список методов,
-		// которых у этой роли по спеке нет, даже если бы попросила
-		handlers := map[string]semalink.Handler{}
-		if hasCap(caps, "код") {
-			handlers = agentHandlers(srv)
-		}
-		conn = semalink.New(id, *link, caps, string(role), Version, handlers)
-		// обновление не способность: методы есть у любой роли, а что
-		// ставить, решает агент — последний выпуск со сверкой суммы
-		checker := newChecker(f, *home)
+		conn = semalink.New(id, *link, caps, string(role), Version, map[string]semalink.Handler{})
 		for name, h := range updateHandlers(checker) {
 			conn.Handle(name, h)
 		}
-		go checker.Loop(context.Background())
 		toSema = conn
 		srv.sema = conn
-		// рабочий стол: значок в строке меню, уведомления Сёмы и добор
-		// пропущенного при подключении — только у роли, которой это положено
+	case daemon:
+		fl := newFleet(*home, *link)
+		fl.can, _ = allowedForRole(RoleResident, candidateCapabilities())
+		// рабочий стол: значок в строке меню, уведомления Сём и окно
+		// приложения — только у роли, которой это положено
+		var n *notifier
 		if hasCap(caps, "уведомления") {
-			n := newNotifier(*home, conn)
+			n = newNotifier(*home)
+			n.fleet = fl
+		}
+		fl.build = func(s semas.Sema) *semalink.Conn {
+			r := roleFromIdentity(s.ID.Role, true)
+			sc, _ := allowedForRole(r, candidateCapabilities())
+			// обработчики способности «код» идут по проводу, только когда
+			// роль её вообще допускает — иначе Сёма получил бы список
+			// методов, которых у этой роли по спеке нет
+			handlers := map[string]semalink.Handler{}
+			if hasCap(sc, "код") && pool != nil {
+				handlers = agentHandlers(srv)
+			}
+			c := semalink.New(s.ID, s.Link, sc, string(r), Version, handlers)
+			c.Name = s.Key
+			for name, h := range updateHandlers(checker) {
+				c.Handle(name, h)
+			}
+			if n != nil && hasCap(sc, "уведомления") {
+				for name, h := range n.handlersFor(s) {
+					c.Handle(name, h)
+				}
+				c.OnState = n.stateFor(s.Key, c)
+			}
+			return c
+		}
+		if n != nil {
+			fl.onChange = n.semasChanged
+			fl.onFolders = n.desk.SetFolders
+			n.desk.SetActions(desk.Actions{Open: n.openAt, Reconnect: n.reconnectAt,
+				Add: fl.add, Remove: fl.remove, Folder: fl.setFolder})
+			n.desk.SetFolders(semas.LoadFolders(*home))
 			// окно приложения показывает новый выпуск агента и ставит его
 			// по кнопке; как агент обновляется сам, выбирают в Сёме
 			page := "settings:agents"
@@ -306,12 +369,14 @@ func main() {
 				page += "@" + id.Name
 			}
 			n.desk.SetAgentUpdater(checker, page)
-			for name, h := range n.handlers() {
-				conn.Handle(name, h)
-			}
-			conn.OnState = n.linkState
+		}
+		fl.Sync()
+		go fl.Loop(context.Background())
+		if n != nil {
 			n.Start()
 		}
+		toSema = fl
+		srv.sema = fl
 	}
 	// инструменты памяти появляются последними: обработчики способности
 	// «код» собраны выше, и память в них попасть не должна — иначе Сёма
@@ -323,9 +388,6 @@ func main() {
 	// Звонит либо агент, либо Сёма — но не оба. Агент набирает сам
 	// (ноутбук спит, меняет сеть, стоит за роутером), а к шлюзу звонит
 	// Сёма: адрес постоянный у шлюза, а прячется Сёма.
-	if conn != nil && *link != "" {
-		go conn.Run(context.Background())
-	}
 	if asGateway {
 		startGateway(context.Background(), f, conn, *home)
 	}

@@ -170,6 +170,8 @@ type Conn struct {
 	// в строке меню говорит ровно об этом. Зовётся из горутины провода, поэтому
 	// обработчик не должен в нём задерживаться.
 	OnState func(up bool, why string)
+	// Name — какая это Сёма в журнале, когда их несколько; пусто — главная
+	Name string
 }
 
 // sayState — сказать наверх, что со связью. Молчание тоже событие: без
@@ -319,7 +321,11 @@ func (c *Conn) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		started := time.Now()
 		if err := c.once(ctx); err != nil && ctx.Err() == nil {
-			log.Printf("связь с Сёмой: %v (попробую через %s)", err, wait.Round(time.Second))
+			who := ""
+			if c.Name != "" {
+				who = " · " + c.Name
+			}
+			log.Printf("связь с Сёмой: %v (попробую через %s)%s", err, wait.Round(time.Second), who)
 			c.sayState(false, err.Error())
 		}
 		// пауза растёт, пока Сёмы нет, но соединение, которое пожило,
