@@ -1,0 +1,18 @@
+# Установщик обновления жителя машины (системная служба): последний выпуск
+# sema-agent с GitHub, сверка SHA256, пробный запуск с -version, замена
+# бинарника с копией прежнего, перезапуск службы. Новая версия не отметилась за минуту — прежний
+# бинарник возвращается. Итог — /var/lib/semaagent/update/result.json, его
+# видно на экране агента в Сёме.
+
+[Unit]
+Description=Обновление жителя машины
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/semaagent -update-apply -update-restart systemd:semaagent -home /var/lib/semaagent
+UMask=0022
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes

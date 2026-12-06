@@ -24,6 +24,7 @@
   <key>ProgramArguments</key><array>
     <string>@ДОМ@/.local/bin/semaagent</string>
     <string>-link</string><string>@АДРЕС_СЁМЫ@</string>
+    <string>-update-via</string><string>launchd:@LABEL@</string>
     <string>-home</string><string>@ДОМ@/.sema-agent</string>
   </array>
   <key>EnvironmentVariables</key><dict>

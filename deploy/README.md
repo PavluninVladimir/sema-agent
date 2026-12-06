@@ -12,6 +12,8 @@
 | `semaagent.service` | Linux, служба системы от своего пользователя: VPS, машина сборки — там, где человек не один |
 | `semaagent.user.service` | Linux, служба человека (`systemctl --user`): личная рабочая машина, где житель читает репозитории человека |
 | `semaagent.plist` | мак, `launchd` (шаблон: пути подставляет `install-mac.sh`) |
+| `semaagent-update.path`, `.service` | установщик обновлений системной службы жителя: будится просьбой, работает от root |
+| `semaagent-gate-update.path`, `.service` | то же для шлюза |
 | `install-mac.sh` | тот же порядок на маке одной командой |
 
 ## От какого пользователя
@@ -68,8 +70,9 @@ sudo install -d -o semaagent -g semaagent -m 0700 /var/lib/semaagent
 sudo -u semaagent /usr/local/bin/semaagent -enroll <код> \
      -sema http://sema.local:8765 -home /var/lib/semaagent
 
+sudo install -m 0644 semaagent-update.path semaagent-update.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now semaagent
+sudo systemctl enable --now semaagent semaagent-update.path
 ```
 
 ## Мак
@@ -142,6 +145,46 @@ build`, `-X main.Version=…`), поэтому собирать надо чер�
 карточки кода, память, хуки — работает одинаково; тегов сборки в коде нет,
 бинарник один и тот же под обе системы.
 
+## Обновление
+
+Агент обеих ролей сам проверяет выпуски `sema-agent` на GitHub — через
+минуту после старта и раз в `-update-check` (6 ч) — и называет Сёме, что
+нашёл. На экране агента в Сёме видно версию, новую версию с кнопкой
+«Обновить» и выбор «Обновлять: по кнопке · сам»; выбрать его можно и
+сразу, когда Сёма выдаёт код приглашения. Ставится только последний
+выпуск, только с GitHub и только со сверкой `SHA256SUMS`; новый бинарник
+до замены запускается с `-version`, прежний остаётся рядом
+(`semaagent.prev`) и возвращается, если новая версия не поднялась за
+минуту. Итог — `<дом>/update/result.json`, его Сёма тоже показывает.
+
+Как ставится обновление, говорит флаг службы `-update-via`:
+
+| служба | `-update-via` | кто меняет бинарник |
+|---|---|---|
+| `semaagent-gate.service` | `request` | `semaagent-gate-update.service` от root по файлу-просьбе (`.path`) |
+| `semaagent.service` | `request` | `semaagent-update.service` от root по файлу-просьбе (`.path`) |
+| `semaagent.user.service` | `systemd-user:semaagent` | сам агент, временной службой `systemd-run --user` |
+| `semaagent.plist` | `launchd:<метка>` | сам агент, отдельным процессом |
+
+Системной службе бинарник не принадлежит (`/usr/local/bin`), и шлюз,
+смотрящий в интернет, переписать его не может: по слову Сёмы он только
+кладёт номер в `<дом>/update/request`, а systemd будит установщик:
+
+```sh
+# рядом с semaagent-gate.service (для жителя-службы — semaagent-update.*)
+install -m 0644 deploy/semaagent-gate-update.path deploy/semaagent-gate-update.service \
+    /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now semaagent-gate-update.path
+```
+
+Без `-update-via` агент выпуски проверяет, но ставить не берётся и говорит
+Сёме «обновление на этой машине не настроено».
+
+**Агенты до выпуска 1.0.0** обновляются руками один раз: бинарник из
+выпуска (`semaagent-<ОС>-<архитектура>`, сверить по `SHA256SUMS`), файлы
+служб из этого каталога (в них появился `-update-via`), для системных служб
+— пара `*-update.path` и `*-update.service`. Дальше — кнопкой.
+
 ## Шлюз: вход к Сёме из интернета
 
 Шлюз — **другая роль** того же бинарника, и с жителем машины она не
@@ -180,8 +223,12 @@ sed -e 's|@ПОРТ_СЁМЕ@|0.0.0.0:8767|' -e 's|@ПОРТ_БРАУЗЕРАМ@
 sudo -u semagate /usr/local/bin/semaagent -enroll <код> -role шлюз \
      -sema http://<адрес Сёмы>:8765 -home /var/lib/semagate
 
-# 4. поднять
-systemctl daemon-reload && systemctl enable --now semaagent-gate
+# 4. установщик обновлений: будится просьбой шлюза (раздел «Обновление»)
+install -m 0644 deploy/semaagent-gate-update.path deploy/semaagent-gate-update.service \
+    /etc/systemd/system/
+
+# 5. поднять
+systemctl daemon-reload && systemctl enable --now semaagent-gate semaagent-gate-update.path
 journalctl -u semaagent-gate -f
 ```
 
