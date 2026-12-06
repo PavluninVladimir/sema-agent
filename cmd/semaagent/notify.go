@@ -237,8 +237,32 @@ func (n *notifier) stateFor(key string, conn *semalink.Conn) func(up bool, why s
 	return func(up bool, why string) {
 		n.desk.SemaLink(key, up, time.Now(), why)
 		if up {
-			go n.catchUp(key, conn)
+			go func() {
+				n.learnAddress(key, conn)
+				n.catchUp(key, conn)
+			}()
 		}
+	}
+}
+
+// learnAddress — спросить Сёму, как её открывать в браузере. Ответ не
+// зависит от способностей: адрес приходил только с уведомлениями, и новый
+// агент, которому их ещё не разрешили, открывал экран «Способности» по
+// адресу подключения (sema.local), где ключ входа домена не работает, —
+// разрешить способности было нечем. Старая Сёма вопроса не знает: тогда
+// остаётся адрес подключения, как раньше.
+func (n *notifier) learnAddress(key string, conn *semalink.Conn) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	raw, err := conn.Call(ctx, "сёма.адрес", map[string]any{})
+	if err != nil {
+		return
+	}
+	var res struct {
+		Addr string `json:"адрес"`
+	}
+	if json.Unmarshal(raw, &res) == nil {
+		n.desk.SemaAddress(key, strings.TrimSpace(res.Addr))
 	}
 }
 
