@@ -46,6 +46,10 @@ type Desk struct {
 	reconnect func()
 
 	apps *apps
+	// updater — выпуски самого агента; prefs — выбор человека в окне
+	// настроек приложения
+	updater AgentUpdater
+	prefs   prefs
 	// logPath — журнал агента (под launchd это agent.log в доме): его
 	// строки, разложенные по разделам, показывает окно приложения
 	logPath string
@@ -75,6 +79,14 @@ type state struct {
 	// Agent — версия агента: приложение показывает её в меню и в
 	// окне настроек рядом со своей
 	Agent string `json:"агент,omitempty"`
+	// обновления: «Обновлять само» у приложения, новые версии, которые
+	// ждут кнопки, экран агента в Сёме (там выбирают, как обновляется
+	// агент) и чем кончилась последняя попытка
+	AppAuto    bool   `json:"приложение_само"`
+	AppNewer   string `json:"приложение_новая,omitempty"`
+	AgentNewer string `json:"агент_новая,omitempty"`
+	AgentPage  string `json:"агент_экран,omitempty"`
+	UpdateErr  string `json:"обновление_ошибка,omitempty"`
 }
 
 type shown struct {
@@ -85,9 +97,10 @@ type shown struct {
 // New — рабочий стол. Сборка помощника идёт в стороне: пока её нет,
 // уведомления показываются запасным путём.
 func New(home string, open func(screen string), reconnect func()) *Desk {
+	p := loadPrefs(home)
 	return &Desk{home: home, open: open, reconnect: reconnect, apps: newApps(home),
-		logPath: filepath.Join(home, "agent.log"),
-		waiting: map[int64]chan shown{}, state: state{Kind: "состояние"}}
+		logPath: filepath.Join(home, "agent.log"), prefs: p,
+		waiting: map[int64]chan shown{}, state: state{Kind: "состояние", AppAuto: p.AppAuto}}
 }
 
 // Start — поднять помощника и следить за выпусками приложения. Отдельно
@@ -109,24 +122,20 @@ func (d *Desk) AppVersion() string {
 	return d.version
 }
 
-// watchApp — новый выпуск приложения ставится сам, без кнопки: работы у
-// приложения нет, только рисунок. Поставили — помощник перезапускается,
-// и keepHelper поднимает уже новый.
+// watchApp — новый выпуск приложения ставится сам, пока человек не снял
+// «Обновлять само»: тогда только узнаём о нём, а ставит кнопка. Поставили
+// — помощник перезапускается, и keepHelper поднимает уже новый. Раз в
+// минуту — не нашла ли проверка агента его новый выпуск (без сети).
 func (d *Desk) watchApp() {
-	wait := time.Minute
+	next := time.Now().Add(time.Minute)
 	for {
-		time.Sleep(wait)
-		wait = appCheckEvery
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		_, fresh, err := d.apps.Refresh(ctx)
-		cancel()
-		if err != nil {
-			log.Printf("%v", err)
+		time.Sleep(time.Minute)
+		d.refreshAgentNewer()
+		if time.Now().Before(next) {
 			continue
 		}
-		if fresh {
-			d.restartHelper()
-		}
+		next = time.Now().Add(appCheckEvery)
+		d.checkApp(d.appAuto())
 	}
 }
 
@@ -409,6 +418,8 @@ func (d *Desk) fromHelper(line []byte) {
 		Proto  int    `json:"протокол"`
 		After  *int64 `json:"после"`
 		Limit  int    `json:"сколько"`
+		// AppAuto — «Обновлять само» из окна настроек
+		AppAuto *bool `json:"приложение_само"`
 	}
 	if err := json.Unmarshal(line, &msg); err != nil {
 		return
@@ -441,6 +452,10 @@ func (d *Desk) fromHelper(line []byte) {
 		if d.open != nil {
 			d.open(msg.Screen)
 		}
+	case "настройка":
+		if msg.AppAuto != nil {
+			d.setAppAuto(*msg.AppAuto)
+		}
 	case "пункт":
 		switch msg.What {
 		case "переподключиться":
@@ -449,6 +464,12 @@ func (d *Desk) fromHelper(line []byte) {
 			}
 		case "журнал":
 			d.open("$журнал")
+		case "обновить приложение":
+			go d.checkApp(true)
+		case "обновить агента":
+			go d.updateAgent()
+		case "проверить обновления":
+			go d.checkAll()
 		}
 	}
 }

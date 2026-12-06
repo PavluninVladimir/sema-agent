@@ -299,6 +299,13 @@ func main() {
 		// пропущенного при подключении — только у роли, которой это положено
 		if hasCap(caps, "уведомления") {
 			n := newNotifier(*home, conn)
+			// окно приложения показывает новый выпуск агента и ставит его
+			// по кнопке; как агент обновляется сам, выбирают в Сёме
+			page := "settings:agents"
+			if id.Name != "" {
+				page += "@" + id.Name
+			}
+			n.desk.SetAgentUpdater(checker, page)
 			for name, h := range n.handlers() {
 				conn.Handle(name, h)
 			}

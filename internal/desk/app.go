@@ -160,6 +160,20 @@ func (a *apps) Refresh(ctx context.Context) (string, bool, error) {
 	return rel.Version, true, nil
 }
 
+// Check — последний выпуск и новее ли он поставленного, без установки:
+// так работает «Обновлять само», когда его сняли.
+func (a *apps) Check(ctx context.Context) (string, bool, error) {
+	if os.Getenv("SEMA_DESK_APP") != "" {
+		return "", false, nil
+	}
+	rel, err := a.client.Latest(ctx)
+	if err != nil {
+		return "", false, fmt.Errorf("приложение: %w", err)
+	}
+	have := a.installed()
+	return rel.Version, have == "" || update.Newer(rel.Version, have), nil
+}
+
 // install — скачать, сверить, распаковать рядом и заменить одним
 // переименованием: работающий помощник держит старый файл открытым и
 // доживает до перезапуска, а наполовину разложенного бандла никто не
