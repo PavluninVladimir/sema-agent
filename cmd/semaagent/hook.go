@@ -278,7 +278,7 @@ func clip(s string, n int) string {
 // вообще: «Сёмы нет» и «жителя нет» — разные беды, и подсказка про
 // карточки нужна в первой, но бессмысленна во второй.
 func hookCall(home, tool string, args map[string]any) (string, bool) {
-	c, err := dialLocal(socketPath(home))
+	c, err := dialLocalPatient(home, hookUpdateWait)
 	if err != nil {
 		return "", false
 	}
@@ -310,7 +310,7 @@ func hookCall(home, tool string, args map[string]any) (string, bool) {
 // hookNote — заметка в открытую сессию. Инструментом MCP она не была
 // никогда: её шлёт хук, а не модель.
 func hookNote(home, path, agent, text string) {
-	c, err := dialLocal(socketPath(home))
+	c, err := dialLocalPatient(home, hookUpdateWait)
 	if err != nil {
 		return
 	}

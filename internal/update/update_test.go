@@ -295,3 +295,26 @@ func TestValidVia(t *testing.T) {
 		}
 	}
 }
+
+// Пока установщик держит замок, Installing — правда; отпустил — ложь, и
+// без всякой установки тоже ложь.
+func TestInstalling(t *testing.T) {
+	home := t.TempDir()
+	if Installing(home) {
+		t.Fatal("установки не было, а признак есть")
+	}
+	if err := os.MkdirAll(Dir(home), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := lock(lockPath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !Installing(home) {
+		t.Fatal("замок взят, а признака нет")
+	}
+	unlock()
+	if Installing(home) {
+		t.Fatal("замок отпущен, а признак остался")
+	}
+}

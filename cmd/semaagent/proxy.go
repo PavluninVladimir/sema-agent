@@ -11,8 +11,11 @@ import (
 	"encoding/json"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/PavluninVladimir/sema-agent/internal/update"
 )
 
 // withWorkRoot — подставить рабочую папку в вызов памяти. Обёртку
@@ -122,7 +125,12 @@ func exchange(c *localClient, line []byte, wantReply bool) ([]byte, error) {
 // пересборка занимает дольше.
 func reconnect(sock string, handshake []byte) (*localClient, error) {
 	var last error
-	for i := 0; i < 10; i++ {
+	// идёт обновление — ждём дольше: при неудаче установщик минуту ждёт
+	// новую версию и возвращает прежнюю, а инструменты кода в это время
+	// лучше подождать, чем отвалиться у агента разработки до конца сессии
+	home := filepath.Dir(sock)
+	until := time.Now().Add(90 * time.Second)
+	for i := 0; i < 10 || (time.Now().Before(until) && update.Installing(home)); i++ {
 		time.Sleep(500 * time.Millisecond)
 		c, err := dialLocal(sock)
 		if err != nil {

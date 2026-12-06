@@ -20,6 +20,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/PavluninVladimir/sema-agent/internal/update"
 )
 
 // socketPath — где живёт местная дверь.
@@ -121,6 +123,26 @@ func dialLocal(path string) (*localClient, error) {
 	}
 	return &localClient{conn: c, r: bufio.NewReaderSize(c, 1<<20), enc: json.NewEncoder(c)}, nil
 }
+
+// dialLocalPatient — то же, но пока идёт обновление агента, ждёт, пока
+// демон вернётся: перезапуск после установки — секунды, и событие хука,
+// пришедшее в эти секунды, иначе пропадало бы из памяти молча. Без
+// установки — одна попытка, как прежде: хук зовут на каждую реплику, и
+// ждать демона, которого на машине просто нет, нельзя.
+func dialLocalPatient(home string, wait time.Duration) (*localClient, error) {
+	c, err := dialLocal(socketPath(home))
+	deadline := time.Now().Add(wait)
+	for err != nil && time.Now().Before(deadline) && update.Installing(home) {
+		time.Sleep(250 * time.Millisecond)
+		c, err = dialLocal(socketPath(home))
+	}
+	return c, err
+}
+
+// hookUpdateWait — сколько хук ждёт демона во время обновления. Сессию
+// агента разработки он держит всё это время, поэтому не дольше обычного
+// перезапуска; откат (до минуты) хук не пережидает.
+const hookUpdateWait = 10 * time.Second
 
 func (c *localClient) Close() { _ = c.conn.Close() }
 

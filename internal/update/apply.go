@@ -234,6 +234,23 @@ func copyFile(from, to string) error {
 	return os.Rename(tmp.Name(), to)
 }
 
+// Installing — идёт ли сейчас установка: замок установщика взят. Пока он
+// взят, демон может на секунды пропасть — перезапуск, а при неудаче откат,
+// — и хуки агентов разработки по этому признаку ждут его, а не теряют
+// событие. Без установки признак ложный, и ожидания нет.
+func Installing(home string) bool {
+	f, err := os.OpenFile(lockPath(home), os.O_RDWR, 0)
+	if err != nil {
+		return false // замка нет — установка не начиналась
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return true
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return false
+}
+
 // lock — исключительный замок на файле; ждёт, пока другой установщик не
 // закончит.
 func lock(path string) (func(), error) {

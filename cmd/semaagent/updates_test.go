@@ -12,7 +12,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/PavluninVladimir/sema-agent/internal/update"
 )
@@ -131,4 +133,44 @@ func TestUpdateHandlers(t *testing.T) {
 	if in := info.(update.Info); in.Via != "request" || in.Latest != "1.0.5" || in.Version != "1.0.3" {
 		t.Fatalf("сведения: %+v", in)
 	}
+}
+
+// Хук во время обновления дожидается демона, а без обновления не ждёт:
+// его зовут на каждую реплику.
+func TestHookWaitsForDaemonOnlyDuringUpdate(t *testing.T) {
+	home, err := os.MkdirTemp("/tmp", "ha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(home)
+	start := time.Now()
+	if _, err := dialLocalPatient(home, 3*time.Second); err == nil {
+		t.Fatal("демона нет, а дверь открылась")
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("без обновления хук ждал %s", time.Since(start))
+	}
+	// установщик держит замок, демон поднимается через полсекунды
+	if err := os.MkdirAll(update.Dir(home), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lockf, err := os.OpenFile(filepath.Join(update.Dir(home), "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lockf.Close()
+	if err := syscall.Flock(int(lockf.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(500 * time.Millisecond)
+		if l, err := listenLocal(socketPath(home)); err == nil {
+			t.Cleanup(func() { l.Close() })
+		}
+	}()
+	c, err := dialLocalPatient(home, 3*time.Second)
+	if err != nil {
+		t.Fatalf("во время обновления хук не дождался демона: %v", err)
+	}
+	c.Close()
 }
