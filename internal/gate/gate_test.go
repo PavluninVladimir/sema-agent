@@ -31,14 +31,36 @@ type fakeSema struct {
 	upstream string // куда вносить запросы: адрес поддельного HTTP Сёмы
 	alive    bool
 	silent   bool // принимает просьбу и не звонит: так проверяется срок
+	h2c      bool // умеет постоянное соединение (его HTTP понимает h2c)
 
 	mu       sync.Mutex
 	requests int
+	conns    []net.Conn // открытые потоки: тест обрывает их, как обрыв связи
+}
+
+func (s *fakeSema) streams() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.requests
+}
+
+// dropStreams — оборвать все потоки, как будто сменился внешний адрес дома.
+func (s *fakeSema) dropStreams() {
+	s.mu.Lock()
+	conns := s.conns
+	s.conns = nil
+	s.mu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
 }
 
 func (s *fakeSema) Live() bool { return s.alive }
 
 func (s *fakeSema) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	if method == "шлюз.умения" && s.h2c {
+		return json.RawMessage(`{"h2c":true}`), nil
+	}
 	if method != "шлюз.поток" {
 		return nil, fmt.Errorf("поддельный Сёма не умеет %q", method)
 	}
@@ -71,6 +93,9 @@ func (s *fakeSema) dial(stream string) {
 		_ = outward.Close()
 		return
 	}
+	s.mu.Lock()
+	s.conns = append(s.conns, outward)
+	s.mu.Unlock()
 	body, _ := json.Marshal(hello{Kind: KindStream, Stream: stream})
 	if _, err := fmt.Fprintf(outward, "Content-Length: %d\r\n\r\n%s", len(body), body); err != nil {
 		_ = outward.Close()
@@ -109,8 +134,22 @@ type harness struct {
 
 func newHarness(t *testing.T, handler http.Handler, tweak func(*Config)) *harness {
 	t.Helper()
+	return buildHarness(t, handler, tweak, false)
+}
+
+// buildHarness — h2c: поддельный Сёма умеет постоянное соединение, как
+// настоящий с решения 10 (его HTTP понимает HTTP/2 без шифрования).
+func buildHarness(t *testing.T, handler http.Handler, tweak func(*Config), h2c bool) *harness {
+	t.Helper()
 	certs := newCerts(t)
-	upstream := httptest.NewServer(handler)
+	upstream := httptest.NewUnstartedServer(handler)
+	if h2c {
+		p := new(http.Protocols)
+		p.SetHTTP1(true)
+		p.SetUnencryptedHTTP2(true)
+		upstream.Config.Protocols = p
+	}
+	upstream.Start()
 	t.Cleanup(upstream.Close)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -121,7 +160,7 @@ func newHarness(t *testing.T, handler http.Handler, tweak func(*Config)) *harnes
 	_ = ln.Close()
 
 	sema := &fakeSema{t: t, certs: certs, addr: public,
-		upstream: strings.TrimPrefix(upstream.URL, "http://"), alive: true}
+		upstream: strings.TrimPrefix(upstream.URL, "http://"), alive: true, h2c: h2c}
 
 	cfg := Defaults()
 	cfg.PublicEndpoint = public
@@ -478,8 +517,14 @@ func TestLiveUpdatePasses(t *testing.T) {
 
 // Тяжёлый поток не задерживает остальных: у каждого своё соединение.
 func TestHeavyStreamDoesNotBlockOthersThroughEdge(t *testing.T) {
+	heavyStreamCheck(t, false)
+}
+
+// heavyStreamCheck — h2c: по постоянному соединению, где оба запроса идут
+// одним TCP и разводит их HTTP/2.
+func heavyStreamCheck(t *testing.T, h2c bool) {
 	release := make(chan struct{})
-	env := newHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	env := buildHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/files/7" {
 			// «вложение», которое отдаётся долго. Длину не объявляем: пусть
 			// идёт по частям, как настоящий файл, — а объявленная длина,
@@ -493,7 +538,10 @@ func TestHeavyStreamDoesNotBlockOthersThroughEdge(t *testing.T) {
 			return
 		}
 		fmt.Fprint(w, "быстро")
-	}), nil)
+	}), nil, h2c)
+	if h2c {
+		keepOn(t, env)
+	}
 
 	going := make(chan struct{})
 	done := make(chan struct{})

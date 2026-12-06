@@ -58,6 +58,9 @@ func startGateway(ctx context.Context, f *agentFlags, conn *semalink.Conn, home 
 			log.Fatalf("шлюз: звонки Сёмы принимать не вышло: %v", err)
 		}
 	}()
+	// постоянное соединение потоков: держит его шлюз, открывает сразу, как
+	// Сёма на связи, и заново после обрыва — браузер его уже застаёт
+	go g.KeepStreams(ctx)
 	go func() {
 		if err := g.Listen(ctx); err != nil {
 			log.Fatalf("шлюз: браузеры принимать не вышло: %v", err)
