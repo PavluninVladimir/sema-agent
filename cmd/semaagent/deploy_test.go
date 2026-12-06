@@ -16,13 +16,12 @@ import (
 // службы, с тем, что агент действительно умеет принять.
 
 // serviceFiles — описания службы в deploy/ и то, как из них достаётся строка
-// запуска. README и install-mac.sh здесь не при чём: в них полно чужих
-// флагов (install -m, systemctl --user), и разбирать их значило бы ловить
-// ложные срабатывания.
+// запуска. Службы человека (launchd, systemd --user) пишет install.sh — их
+// флаги проверяет install_test.go на файлах, которые он действительно
+// написал. README здесь не при чём: в нём полно чужих флагов (install -m,
+// systemctl --user), и разбирать их значило бы ловить ложные срабатывания.
 var serviceFiles = map[string]*regexp.Regexp{
-	"semaagent.service":      regexp.MustCompile(`(?m)^ExecStart=(.*)$`),
-	"semaagent.user.service": regexp.MustCompile(`(?m)^ExecStart=(.*)$`),
-	"semaagent.plist":        regexp.MustCompile(`(?s)<key>ProgramArguments</key>\s*<array>(.*?)</array>`),
+	"semaagent.service": regexp.MustCompile(`(?m)^ExecStart=(.*)$`),
 }
 
 // oneFlag — токен вида «-имя». Двойное тире не берём: у самого агента

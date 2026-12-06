@@ -17,13 +17,13 @@ launchd, переживает выкаты и уже опознан — поэт
 ## Агент
 
     cd ~/repo/semaagent && go install ./cmd/semaagent
-    semaagent -enroll <код приглашения от Сёмы>   # разово, за удостоверением
-    semaagent -link sema.local:8766               # демон: провод к Сёме
+    curl -fsSL https://github.com/PavluninVladimir/sema-agent/releases/latest/download/install.sh | sh
+    semaagent -enroll <код> -sema <адрес Сёмы> -add   # или окно Sema Desk на маке
 
 Демон открывает местную дверь — сокет `~/.sema-agent/agent.sock` (права
 0600). Через неё ходят обёртки агентов разработки и хуки памяти: порт с
 токеном для этого больше не нужен. Под launchd демон стартует сам
-(`~/Library/LaunchAgents/org.example.semaagent.plist`).
+(`~/Library/LaunchAgents/*.semaagent.plist`, его пишет `deploy/install.sh`).
 
 Клиенты подключаются тем же бинарником — он видит живого демона и
 работает тонкой обёрткой, поэтому языковой сервер поднимается один раз на

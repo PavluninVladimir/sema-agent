@@ -37,6 +37,9 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [agent, secrets]
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      published: ${{ steps.pub.outputs.published }}
     concurrency:
       group: publish-sema-agent
     permissions:
@@ -53,6 +56,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Номер выпуска
+        id: ver
         run: |
           VERSION=$(SEMA_AGENT_RELEASE=1 ./version.sh)
           if ! printf '%s\n' "$VERSION" | grep -Eqx '[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6}'; then
@@ -61,6 +65,7 @@ jobs:
           fi
           echo "Выпуск $VERSION"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
       - name: Бинарники и суммы
         run: |
           make dist VERSION="$VERSION"
@@ -69,6 +74,7 @@ jobs:
         run: |
           test "$(dist/semaagent-linux-amd64 -version)" = "$VERSION"
       - name: Публикация выпуска
+        id: pub
         run: |
           if [ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" != "$GITHUB_SHA" ]; then
             echo "Основная ветка уже обновилась, этот запуск пропущен."
@@ -78,5 +84,26 @@ jobs:
             gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
               --title "sema-agent $VERSION" --generate-notes --latest \
               dist/semaagent-linux-amd64 dist/semaagent-linux-arm64 \
-              dist/semaagent-darwin-amd64 dist/semaagent-darwin-arm64 dist/SHA256SUMS
+              dist/semaagent-darwin-amd64 dist/semaagent-darwin-arm64 dist/SHA256SUMS \
+              deploy/install.sh
           fi
+          echo "published=1" >> "$GITHUB_OUTPUT"
+      # та самая команда из README, против только что вышедшего выпуска; sh
+      # здесь — dash, как у человека на Debian и Ubuntu
+      - name: Установка командой из README
+        if: steps.pub.outputs.published == '1'
+        run: |
+          curl -fsSL --retry 5 "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install.sh" \
+            | HOME="$RUNNER_TEMP/h" sh -s -- --no-start
+          test "$("$RUNNER_TEMP/h/.local/bin/semaagent" -version)" = "$VERSION"
+
+  # Пакет для мака: агент и Sema Desk (installer.yml). Выпуски от
+  # GITHUB_TOKEN не будят другие процессы — поэтому вызов, а не событие.
+  installer:
+    needs: release
+    if: needs.release.outputs.published == '1'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/installer.yml
+    with:
+      version: ${{ needs.release.outputs.version }}

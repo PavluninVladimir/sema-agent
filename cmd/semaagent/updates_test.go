@@ -30,7 +30,6 @@ func TestEveryServiceSaysHowToUpdate(t *testing.T) {
 	via := regexp.MustCompile(`-update-via(?:\s+|</string>\s*<string>)([^\s<\\]+)`)
 	want := map[string]string{
 		"semaagent-gate.service": "request", "semaagent.service": "request",
-		"semaagent.user.service": "systemd-user:semaagent", "semaagent.plist": "launchd:@LABEL@",
 	}
 	for name, re := range files {
 		raw, err := os.ReadFile(filepath.Join("..", "..", "deploy", name))
@@ -49,7 +48,7 @@ func TestEveryServiceSaysHowToUpdate(t *testing.T) {
 		if v[1] != want[name] {
 			t.Errorf("%s: -update-via %s, ждали %s", name, v[1], want[name])
 		}
-		if !update.ValidVia(strings.ReplaceAll(v[1], "@LABEL@", "org.example.semaagent")) {
+		if !update.ValidVia(v[1]) {
 			t.Errorf("%s: способ %s агент не поймёт", name, v[1])
 		}
 	}

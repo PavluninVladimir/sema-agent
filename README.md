@@ -17,10 +17,16 @@ The agent only reads: it never edits files or runs commands. The interface,
 logs and documentation are in Russian.
 
 ```sh
-make build                                              # versioned build
-./semaagent -enroll <code> -sema http://sema.local:8765 # one-time enrollment, code from Sema's "Agents" screen
-./semaagent -link sema.local:8766                       # daemon: link to Sema + local socket
+# install the latest release (macOS or Linux), as a per-user service
+curl -fsSL https://github.com/PavluninVladimir/sema-agent/releases/latest/download/install.sh | sh
+# …and connect a Sema right away (code from Sema's "Agents → Invite" screen)
+curl -fsSL https://github.com/PavluninVladimir/sema-agent/releases/latest/download/install.sh \
+  | sh -s -- --sema https://sema.example.org --code <code>
 ```
+
+On macOS there is also `SemaInstaller.pkg` in every release (agent plus the
+Sema Desk menu bar app). From source: `make build`, then
+`./deploy/install-mac.sh` or `deploy/install.sh --from <dir>`.
 
 License: AGPL-3.0-only (see `LICENSE`); the additional permission under
 section 7 in `LICENSE-EXCEPTION` applies. Contributions require signing the CLA (`CLA.md`).
@@ -195,31 +201,45 @@ make vet          # go vet ./...
 
 ### Установка
 
-Порядок один на все системы: положить бинарник, поставить службу, ввести
-одноразовый код, убедиться, что агент виден Сёме на экране «Агенты».
-Подробно — `deploy/README.md`.
-
-**macOS** — служба `launchd`:
+**Мак и Linux — одной командой**, служба от имени человека:
 
 ```sh
-./deploy/install-mac.sh sema.local:8766
+curl -fsSL https://github.com/PavluninVladimir/sema-agent/releases/latest/download/install.sh | sh
 ```
 
-Скрипт собирает бинарник, кладёт его в `~/.local/bin`, разворачивает шаблон
-`deploy/semaagent.plist` с настоящими путями и перезагружает службу. Метка
-службы — `SEMA_AGENT_LABEL`, по умолчанию `org.example.semaagent`; служба
-агента, поставленная раньше под другой меткой, снимается, чтобы их не было
-две. Перезапуск: `launchctl kickstart -k gui/$UID/org.example.semaagent`.
+Сценарий (`deploy/install.sh`) берёт последний выпуск под систему и
+процессор, сверяет сумму с `SHA256SUMS` и проверяет, что бинарник
+запускается, — только потом кладёт его в `~/.local/bin` (прежний — рядом,
+`.prev`). Служба — launchd на маке, `systemd --user` на Linux — запускает
+агента демоном (`-daemon`), дальше он обновляется сам (`-update-via`). На
+маке агент сам ставит Sema Desk, и пока Сёма не подключена, окно
+подключения открывается само: адрес Сёмы и код приглашения («Настройки →
+Агенты → Пригласить»). Подключить сразу:
+`… | sh -s -- --sema https://sema.example.org --code <код>`.
 
-**Linux** — `systemd` в двух видах:
+Повторный запуск — обновление на месте: удостоверения не трогаются, метка
+и адрес провода (`-link`) прежней службы `*.semaagent` сохраняются, второй
+службы не появляется. `--remove` снимает службу и бинарник, удостоверения в
+`~/.sema-agent` остаются. Остальные флаги — `install.sh --help`.
 
-- `deploy/semaagent.user.service` — служба человека (`systemctl --user`) на
-  личной машине: агент видит репозитории и сокет в домашней папке;
-- `deploy/semaagent.service` — служба системы от своего пользователя на
-  общей машине: удостоверение не лежит в чужом домашнем каталоге, но и
-  репозиториев человека агент не видит.
+**Мак — пакетом.** В каждом выпуске лежит `SemaInstaller.pkg`: тот же
+сценарий с бинарниками и Sema Desk внутри, ставит от имени вошедшего
+человека. Пакет собирается CI на каждый выпуск и раз в сутки
+пересобирается, если вышел новый Sema Desk (что внутри — `SemaInstaller.txt`
+рядом). **Подписи Apple у пакета нет**: macOS откажется открыть его двойным
+щелчком — «Системные настройки → Конфиденциальность и безопасность → Всё
+равно открыть». Команде это не нужно: `curl` не ставит метку карантина.
 
-Обновление — замена бинарника и перезапуск службы. Удостоверение, роль и
+**Из исходников** (разработка): `./deploy/install-mac.sh` собирает
+бинарник и ставит его тем же `install.sh --from`.
+
+**Общая машина** (VPS, где человек не один) — служба системы от своего
+пользователя, `deploy/semaagent.service`: удостоверение не лежит в чужом
+домашнем каталоге, но и репозиториев человека агент не видит. Порядок —
+`deploy/README.md`.
+
+Обновление руками не нужно: агент ставит выпуски сам (как — «по кнопке»
+или «сам» — выбирают на его экране в Сёме). Удостоверение, роль и
 разрешённые способности лежат в каталоге состояния и замену переживают.
 Бинарник кладётся рядом и переименовывается (`install`, `mv`), а не
 копируется поверх: живой процесс держит файл, и `cp` даст «text file busy».

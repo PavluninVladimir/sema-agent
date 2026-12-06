@@ -1,0 +1,85 @@
+name: installer
+
+# SemaInstaller.pkg — агент и Sema Desk одним пакетом для мака (изменение
+# agent-installer). Собирается из выпуска агента (зовёт ci.yml) и раз в
+# сутки по расписанию, если с прошлой сборки вышел новый Sema Desk: что
+# внутри пакета, записано рядом в SemaInstaller.txt. Устаревший на сутки
+# пакет безвреден — агент и приложение обновляются сами.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+  schedule:
+    - cron: '41 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  pkg:
+    runs-on: macos-latest
+    concurrency:
+      group: publish-sema-installer
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # номер приходит параметром, а не подстановкой в строку сценария
+      WANT: ${{ inputs.version }}
+      DESK_REPO: PavluninVladimir/sema-desk
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Что собирать
+        run: |
+          VERSION="$WANT"
+          if [ -z "$VERSION" ]; then
+            VERSION=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
+          fi
+          DESK=$(gh release view --repo "$DESK_REPO" --json tagName -q .tagName || true)
+          echo "агент $VERSION, Sema Desk ${DESK:-нет выпуска}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "DESK=$DESK" >> "$GITHUB_ENV"
+          if [ -z "$WANT" ]; then
+            have=$(gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --pattern SemaInstaller.txt \
+              --output - 2>/dev/null | sed -n 's/^Sema Desk //p' || true)
+            if [ "$have" = "${DESK:-нет}" ]; then
+              echo "Пакет уже с Sema Desk ${DESK:-нет} — пересобирать нечего."
+              echo "SKIP=1" >> "$GITHUB_ENV"
+            fi
+          fi
+      - name: Выпуски агента и приложения
+        if: env.SKIP != '1'
+        run: |
+          mkdir -p dist desk out
+          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern 'semaagent-darwin-*' --pattern SHA256SUMS
+          if [ -n "$DESK" ]; then
+            gh release download "$DESK" --repo "$DESK_REPO" --dir desk \
+              --pattern sema-desk.zip --pattern SHA256SUMS ||
+              echo "у Sema Desk $DESK нет sema-desk.zip — пакет без приложения, агент поставит его сам"
+            echo "$DESK" > desk/sema-desk.version
+          fi
+      - name: Пакет
+        if: env.SKIP != '1'
+        run: sh deploy/pkg/build.sh dist "$VERSION" desk out/SemaInstaller.pkg
+      - name: Пакет ставит то, что обещает
+        if: env.SKIP != '1'
+        run: |
+          pkgutil --expand-full out/SemaInstaller.pkg "$RUNNER_TEMP/x"
+          p="$RUNNER_TEMP/x/Payload"
+          test -x "$RUNNER_TEMP/x/Scripts/postinstall"
+          HOME="$RUNNER_TEMP/h" sh "$p/install.sh" --from "$p" --no-start
+          test "$("$RUNNER_TEMP/h/.local/bin/semaagent" -version)" = "$VERSION"
+          plutil -lint "$RUNNER_TEMP/h/Library/LaunchAgents/"*.semaagent.plist
+          if [ -f "$p/sema-desk.zip" ]; then
+            codesign --verify --strict "$RUNNER_TEMP/h/.sema-agent/tools/SemaDesk.app"
+          fi
+      - name: В выпуск агента
+        if: env.SKIP != '1'
+        run: |
+          gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" --clobber \
+            out/SemaInstaller.pkg out/SemaInstaller.txt
