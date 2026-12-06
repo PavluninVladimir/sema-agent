@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/PavluninVladimir/sema-agent/internal/desk"
 	semalink "github.com/PavluninVladimir/sema-agent/internal/link"
 	"github.com/PavluninVladimir/sema-agent/internal/lsp"
 )
@@ -132,4 +134,50 @@ func TestCardWithoutSemaIsImmediate(t *testing.T) {
 		t.Fatal("карточку для Сёмы снабдили приложением из её же памяти")
 	}
 	_ = errors.New
+}
+
+// Отказ «область не выдана» — решение человека: в журнал одной строкой
+// (с кнопкой «Выдать области памяти» в Sema Desk), уровнем «внимание», и
+// Сёма не спрашивается на каждом старте сессии.
+func TestPrinciplesRefusedOnceQuietly(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"server/.git", "server/internal/api"} {
+		if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(d)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(root, "server", "internal", "api", "ui.go"), []byte("package api\n"), 0o644)
+	text := "# CLAUDE.md\n\n**Server-driven UI.** `server/internal/api/ui.go` описывает DSL экранов.\n"
+	if err := os.WriteFile(filepath.Join(root, "CLAUDE.md"), []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsePrinciples(text, umbrellaResolver(root))) == 0 {
+		t.Fatal("образец не даёт принципов — тест ничего не проверил бы")
+	}
+	sema := &fakeSema{err: errors.New(`область памяти "код" не выдана — выдать можно на экране «Память»`)}
+	s := &server{sema: sema}
+	var buf strings.Builder
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	file := filepath.Join(root, "CLAUDE.md")
+	s.sendPrinciples(root, file, "Claude Code")
+	s.sendPrinciples(root, file, "Claude Code")
+	lines := strings.Count(buf.String(), "не отправлены")
+	if lines != 1 || strings.Contains(buf.String(), "не дошли") {
+		t.Fatalf("отказ записан не одной строкой:\n%s", buf.String())
+	}
+	line := strings.TrimSpace(buf.String())
+	line = line[strings.Index(line, "принципы"):]
+	if sec, lvl := desk.Classify(line); sec != desk.SectionMemory || lvl != desk.LevelWarn {
+		t.Fatalf("отказ в журнале как %s/%s, ждали память/внимание", sec, lvl)
+	}
+	if desk.FixFor(line) == nil {
+		t.Fatal("у строки нет кнопки «Выдать области памяти»")
+	}
+	before := sema.calls
+	s.principlesMaybe(root, "Claude Code")
+	time.Sleep(50 * time.Millisecond)
+	if sema.calls != before {
+		t.Fatal("после отказа Сёма спрошена снова на следующем старте сессии")
+	}
 }
