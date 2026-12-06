@@ -22,6 +22,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -45,6 +46,9 @@ type Desk struct {
 	reconnect func()
 
 	apps *apps
+	// logPath — журнал жителя (под launchd это agent.log в доме): его
+	// строки, разложенные по разделам, показывает окно приложения
+	logPath string
 
 	mu      sync.Mutex
 	cmd     *exec.Cmd
@@ -82,6 +86,7 @@ type shown struct {
 // уведомления показываются запасным путём.
 func New(home string, open func(screen string), reconnect func()) *Desk {
 	return &Desk{home: home, open: open, reconnect: reconnect, apps: newApps(home),
+		logPath: filepath.Join(home, "agent.log"),
 		waiting: map[int64]chan shown{}, state: state{Kind: "состояние"}}
 }
 
@@ -254,6 +259,26 @@ func (d *Desk) Address(addr string) {
 	d.push()
 }
 
+// sendJournal — ответ окну журнала: записи после смещения и новое
+// смещение. Читается файл в стороне от трубы: большой журнал не должен
+// задерживать уведомления.
+func (d *Desk) sendJournal(after int64, limit int) {
+	entries, end, fresh, err := ReadJournal(d.logPath, after, limit)
+	reply := map[string]any{"вид": "журнал", "записи": entries, "конец": end, "сначала": fresh}
+	if entries == nil {
+		reply["записи"] = []Entry{}
+	}
+	if err != nil {
+		reply["ошибка"] = err.Error()
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.helper || d.in == nil {
+		return
+	}
+	_ = d.write(reply)
+}
+
 // AgentVersion — версия жителя машины для меню и окна настроек.
 func (d *Desk) AgentVersion(v string) {
 	d.mu.Lock()
@@ -382,11 +407,19 @@ func (d *Desk) fromHelper(line []byte) {
 		What   string `json:"что"`
 		Ver    string `json:"версия"`
 		Proto  int    `json:"протокол"`
+		After  *int64 `json:"после"`
+		Limit  int    `json:"сколько"`
 	}
 	if err := json.Unmarshal(line, &msg); err != nil {
 		return
 	}
 	switch msg.Kind {
+	case "журнал?":
+		after := int64(-1)
+		if msg.After != nil {
+			after = *msg.After
+		}
+		go d.sendJournal(after, msg.Limit)
 	case "привет":
 		d.mu.Lock()
 		d.version = msg.Ver
