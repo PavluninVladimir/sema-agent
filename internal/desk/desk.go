@@ -2,20 +2,23 @@
 // уведомления Сёмы.
 //
 // Значок и настоящее уведомление — это Cocoa, а агент написан на Go без
-// cgo. Поэтому рисует помощник на Swift: маленький бандл с
-// LSUIElement (нет значка в Dock), который агент собирает на месте и
-// держит своим потомком. Общение — строки JSON по трубе: вниз состояние
-// и уведомления, вверх нажатия и ответ «показал».
+// cgo. Поэтому рисует приложение sema-mac: маленький бандл с LSUIElement
+// (нет значка в Dock), который житель машины берёт готовым из выпуска
+// (app.go), держит своим потомком и сам обновляет. Общение — строки JSON
+// по трубе (PROTOCOL.md в sema-mac): вниз состояние и уведомления, вверх
+// нажатия и ответ «показал».
 //
-// Помощника собрать нечем (нет swiftc) — уведомления всё равно
-// показываются, через osascript, но значка нет, и об этом сказано в
-// журнале. Молча делать вид, что значок есть, нельзя.
+// Приложения не достать — уведомления всё равно показываются, через
+// osascript, но значка нет, и об этом сказано в журнале. Молча делать
+// вид, что значок есть, нельзя.
 package desk
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -41,15 +44,22 @@ type Desk struct {
 	open      func(screen string)
 	reconnect func()
 
+	apps *apps
+
 	mu      sync.Mutex
 	cmd     *exec.Cmd
+	pipe    io.Closer // труба к помощнику: закрыть — помощник выходит
 	in      *bufio.Writer
 	state   state
 	address string
 	waiting map[int64]chan shown // ждут ответа помощника «показал»
 	helper  bool                 // помощник запущен и отвечает
 	told    bool                 // про отсутствие помощника уже сказали
+	version string               // версия приложения из его «привет»
 }
+
+// appProtocol — номер разговора с приложением, который понимает житель.
+const appProtocol = 1
 
 type state struct {
 	Kind  string `json:"вид"`
@@ -68,18 +78,72 @@ type shown struct {
 // New — рабочий стол. Сборка помощника идёт в стороне: пока её нет,
 // уведомления показываются запасным путём.
 func New(home string, open func(screen string), reconnect func()) *Desk {
-	return &Desk{home: home, open: open, reconnect: reconnect,
+	return &Desk{home: home, open: open, reconnect: reconnect, apps: newApps(home),
 		waiting: map[int64]chan shown{}, state: state{Kind: "состояние"}}
 }
 
-// Start — поднять помощника. Отдельно от New: сборка идёт на диске, и
-// заводить её должен тот, кто действительно живёт на машине, а не всякий,
-// кому понадобился рабочий стол.
+// Start — поднять помощника и следить за выпусками приложения. Отдельно
+// от New: установка идёт на диск и в сеть, и заводить её должен тот, кто
+// действительно живёт на машине, а не всякий, кому понадобился рабочий
+// стол.
 func (d *Desk) Start() {
 	if runtime.GOOS != "darwin" {
 		return
 	}
 	go d.keepHelper()
+	go d.watchApp()
+}
+
+// AppVersion — версия приложения у часов, назвавшего себя; пусто — его нет.
+func (d *Desk) AppVersion() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.version
+}
+
+// watchApp — новый выпуск приложения ставится сам, без кнопки: работы у
+// приложения нет, только рисунок. Поставили — помощник перезапускается,
+// и keepHelper поднимает уже новый.
+func (d *Desk) watchApp() {
+	wait := time.Minute
+	for {
+		time.Sleep(wait)
+		wait = appCheckEvery
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		_, fresh, err := d.apps.Refresh(ctx)
+		cancel()
+		if err != nil {
+			log.Printf("%v", err)
+			continue
+		}
+		if fresh {
+			d.restartHelper()
+		}
+	}
+}
+
+// restartHelper — закрыть трубу: приложение выходит само, а keepHelper
+// поднимает его с диска заново.
+func (d *Desk) restartHelper() {
+	d.mu.Lock()
+	cmd, pipe := d.cmd, d.pipe
+	d.mu.Unlock()
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	if pipe != nil {
+		_ = pipe.Close()
+	}
+	// не вышло за пять секунд — останавливаем
+	go func() {
+		time.Sleep(5 * time.Second)
+		d.mu.Lock()
+		same := d.cmd == cmd
+		d.mu.Unlock()
+		if same {
+			_ = cmd.Process.Kill()
+		}
+	}()
 }
 
 // Available — умеет ли эта машина показывать уведомления вообще.
@@ -248,7 +312,9 @@ func (d *Desk) sayOnce(err error) {
 }
 
 func (d *Desk) runHelper() error {
-	path, err := buildHelper(d.home)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	path, err := d.apps.Binary(ctx)
+	cancel()
 	if err != nil {
 		return err
 	}
@@ -266,7 +332,7 @@ func (d *Desk) runHelper() error {
 		return err
 	}
 	d.mu.Lock()
-	d.cmd, d.in, d.helper, d.told = cmd, bufio.NewWriter(stdin), true, false
+	d.cmd, d.pipe, d.in, d.helper, d.told = cmd, stdin, bufio.NewWriter(stdin), true, false
 	st := d.state
 	d.mu.Unlock()
 	log.Printf("значок у часов: помощник запущен (%s)", path)
@@ -281,7 +347,7 @@ func (d *Desk) runHelper() error {
 	}
 	err = cmd.Wait()
 	d.mu.Lock()
-	d.helper, d.in, d.cmd = false, nil, nil
+	d.helper, d.in, d.cmd, d.pipe, d.version = false, nil, nil, nil, ""
 	for id, ch := range d.waiting {
 		ch <- shown{OK: false, Why: "помощник закрылся"}
 		delete(d.waiting, id)
@@ -303,11 +369,22 @@ func (d *Desk) fromHelper(line []byte) {
 		Why    string `json:"почему"`
 		Screen string `json:"экран"`
 		What   string `json:"что"`
+		Ver    string `json:"версия"`
+		Proto  int    `json:"протокол"`
 	}
 	if err := json.Unmarshal(line, &msg); err != nil {
 		return
 	}
 	switch msg.Kind {
+	case "привет":
+		d.mu.Lock()
+		d.version = msg.Ver
+		d.mu.Unlock()
+		log.Printf("приложение у часов %s на связи (протокол %d)", msg.Ver, msg.Proto)
+		if msg.Proto > appProtocol {
+			log.Printf("приложение у часов говорит протоколом %d, житель знает %d — новое он пропустит; обновите жителя машины",
+				msg.Proto, appProtocol)
+		}
 	case "показал":
 		d.mu.Lock()
 		ch := d.waiting[msg.ID]

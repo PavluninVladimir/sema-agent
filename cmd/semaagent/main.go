@@ -70,7 +70,7 @@ func machineCapabilities(hasDesktop bool) []string {
 	return can
 }
 
-// reportDesktop — значок у часов, помощник на Swift и osascript
+// reportDesktop — значок у часов, приложение sema-mac и osascript
 // есть только на маке: это Cocoa. На Linux их нет, и агент говорит об этом
 // вслух один раз при старте, а не падает и не молчит — обещать Сёме
 // доставку, которой не будет, хуже, чем её не обещать. Тегов сборки для
