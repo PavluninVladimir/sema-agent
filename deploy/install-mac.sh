@@ -32,8 +32,8 @@ mkdir -p "$HOME/.local/bin" "$HOME/.sema-agent"
 chmod 700 "$HOME/.sema-agent"
 # сначала рядом, потом переименованием: живой процесс держит свой файл, и
 # перезапись на месте дала бы «text file busy»
-cp "$ROOT/semaagent" "$HOME/.local/bin/semaagent.новый"
-mv -f "$HOME/.local/bin/semaagent.новый" "$HOME/.local/bin/semaagent"
+cp "$ROOT/semaagent" "$HOME/.local/bin/semaagent.new"
+mv -f "$HOME/.local/bin/semaagent.new" "$HOME/.local/bin/semaagent"
 
 echo "== служба launchd"
 mkdir -p "$HOME/Library/LaunchAgents"
