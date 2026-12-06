@@ -371,3 +371,17 @@ func TestAppRealArchiveKeepsSignature(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Версия жителя уходит приложению в строке состояния: её показывают меню
+// и окно настроек.
+func TestStateCarriesAgentVersion(t *testing.T) {
+	d := New(t.TempDir(), nil, nil)
+	d.AgentVersion("1.0.3")
+	raw, err := json.Marshal(d.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"житель":"1.0.3"`) || !strings.Contains(string(raw), `"вид":"состояние"`) {
+		t.Fatalf("строка состояния: %s", raw)
+	}
+}

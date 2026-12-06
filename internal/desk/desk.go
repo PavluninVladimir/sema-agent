@@ -68,6 +68,9 @@ type state struct {
 	Err   string `json:"ошибка,omitempty"`
 	Wait  int    `json:"ждут"`
 	Addr  string `json:"адрес,omitempty"`
+	// Agent — версия жителя машины: приложение показывает её в меню и в
+	// окне настроек рядом со своей
+	Agent string `json:"житель,omitempty"`
 }
 
 type shown struct {
@@ -247,6 +250,14 @@ func (d *Desk) Address(addr string) {
 	d.mu.Lock()
 	d.state.Addr = addr
 	d.address = addr
+	d.mu.Unlock()
+	d.push()
+}
+
+// AgentVersion — версия жителя машины для меню и окна настроек.
+func (d *Desk) AgentVersion(v string) {
+	d.mu.Lock()
+	d.state.Agent = v
 	d.mu.Unlock()
 	d.push()
 }
