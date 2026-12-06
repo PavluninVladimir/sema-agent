@@ -35,6 +35,8 @@ type wireSema struct {
 	rootKey ed25519.PrivateKey
 	rootPEM string
 	ln      net.Listener
+	// reply — свои ответы на методы; прочим отвечает своим именем
+	reply map[string]any
 
 	mu     sync.Mutex
 	hellos int
@@ -131,8 +133,11 @@ func (s *wireSema) serve(c net.Conn) {
 		if req.ID == nil || req.Method == "" {
 			continue
 		}
-		out, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": *req.ID,
-			"result": map[string]any{"text": s.label}})
+		var result any = map[string]any{"text": s.label}
+		if r, ok := s.reply[req.Method]; ok {
+			result = r
+		}
+		out, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": *req.ID, "result": result})
 		wmu.Lock()
 		_, _ = fmt.Fprintf(c, "Content-Length: %d\r\n\r\n%s", len(out), out)
 		wmu.Unlock()
@@ -243,5 +248,50 @@ func TestFleetTwoSemasOverRealWire(t *testing.T) {
 	a.mu.Unlock()
 	if hellos == 0 {
 		t.Fatal("агент не представился главной")
+	}
+}
+
+// Адрес для браузера приложение узнаёт сразу после подключения, ещё до
+// разрешения способностей: по нему открывается экран «Способности», и
+// адрес подключения (sema.local) там не годится — ключ входа выдан домену.
+func TestDeskLearnsWebAddressOnConnect(t *testing.T) {
+	s := newWireSema(t, "A")
+	s.reply = map[string]any{"сёма.адрес": map[string]any{"адрес": "https://sema.example.org"}}
+	home := t.TempDir()
+	n := newNotifier(home)
+	f := newFleet(home, "")
+	f.enroll = func(semaURL, code, role string, can []string) (semalink.Identity, error) {
+		cert, key := s.issue(t, "мак", x509.ExtKeyUsageClientAuth)
+		return semalink.Identity{Name: "мак", Role: role, Cert: cert, Key: key, Root: s.rootPEM}, nil
+	}
+	keys := make(chan string, 1)
+	f.build = func(sm semas.Sema) *semalink.Conn {
+		select { // у главной ключ провода пустой
+		case keys <- sm.Key:
+		default:
+		}
+		c := semalink.New(sm.ID, sm.Link, []string{"уведомления"}, "житель", "test", nil)
+		c.Name = sm.Key
+		c.OnState = n.stateFor(sm.Key, c)
+		return c
+	}
+	t.Cleanup(func() {
+		f.mu.Lock()
+		for _, w := range f.wires {
+			w.cancel()
+			w.conn.Reconnect()
+		}
+		f.mu.Unlock()
+	})
+	if _, err := f.add("http://sema.local:8765", "1", s.ln.Addr().String()); err != nil {
+		t.Fatal(err)
+	}
+	key := <-keys
+	deadline := time.Now().Add(5 * time.Second)
+	for n.desk.SemaAddr(key) != "https://sema.example.org" {
+		if time.Now().After(deadline) {
+			t.Fatalf("адрес для браузера не пришёл: %q", n.desk.SemaAddr(key))
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
