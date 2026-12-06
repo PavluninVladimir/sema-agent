@@ -10,11 +10,11 @@
 | Файл | Для чего |
 |---|---|
 | `semaagent.service` | Linux, служба системы от своего пользователя: VPS, машина сборки — там, где человек не один |
-| `semaagent.user.service` | Linux, служба человека (`systemctl --user`): личная рабочая машина, где агент читает репозитории человека |
-| `semaagent.plist` | мак, `launchd` (шаблон: пути подставляет `install-mac.sh`) |
+| `install.sh` | служба человека на маке (launchd) и Linux (`systemctl --user`): скачивает выпуск, сверяет суммы, пишет службу. Тот же файл лежит в каждом выпуске |
+| `pkg/` | `SemaInstaller.pkg`: тот же `install.sh` с бинарниками и Sema Desk внутри |
 | `semaagent-update.path`, `.service` | установщик обновлений системной службы агента: будится просьбой, работает от root |
 | `semaagent-gate-update.path`, `.service` | то же для шлюза |
-| `install-mac.sh` | тот же порядок на маке одной командой |
+| `install-mac.sh` | сборка из исходников и установка через `install.sh --from` |
 
 ## От какого пользователя
 
@@ -24,37 +24,41 @@
 (`~/.sema-agent/agent.sock`, права 0600). Значит:
 
 - **личная машина** (мак, ноутбук, рабочая станция) — служба человека:
-  `semaagent.user.service` или `launchd`. Агент видит репозитории и
+  `install.sh` (launchd или `systemctl --user`). Агент видит репозитории и
   сокет;
 - **общая машина** (VPS) — служба системы от пользователя `semaagent`:
   удостоверение агента не лежит в домашнем каталоге человека, которого
   тут несколько. Карточки кода в этом виде бесполезны — репозиториев
   агент не видит; годится он для той работы, где файлы человека не нужны.
 
-## Linux: служба человека
+## Мак и Linux: служба человека
 
 ```sh
-# на своей машине (там, где есть Go)
-make linux                      # dist/semaagent-linux-amd64 и -arm64
-scp dist/semaagent-linux-amd64 человек@машина:/tmp/semaagent
+# последний выпуск с GitHub; сразу подключить Сёму — --sema и --code
+curl -fsSL https://github.com/PavluninVladimir/sema-agent/releases/latest/download/install.sh | sh
 
-# на целевой машине
-mkdir -p ~/.local/bin ~/.config/systemd/user ~/.sema-agent
-chmod 700 ~/.sema-agent          # в нём удостоверение агента
-install -m 0755 /tmp/semaagent ~/.local/bin/semaagent
-
-# файл службы: подставить адрес Сёмы
-sed 's|@АДРЕС_СЁМЫ@|sema.local:8766|' semaagent.user.service \
-    > ~/.config/systemd/user/semaagent.service
-
-# одноразовый код — с экрана «Агенты» у Сёмы; роль человек выбирает там же
-~/.local/bin/semaagent -enroll <код> -sema http://sema.local:8765
-
-systemctl --user daemon-reload
-systemctl --user enable --now semaagent
-# служба должна жить и без входа в систему
-loginctl enable-linger "$USER"
+# без сети: бинарник и SHA256SUMS уже лежат в папке (сборка, пакет)
+sh deploy/install.sh --from dist
 ```
+
+`install.sh` сверяет сумму с `SHA256SUMS`, проверяет, что бинарник
+отвечает на `-version`, кладёт его в `~/.local/bin` рядом с прежним
+(`.prev`) и пишет службу: `~/Library/LaunchAgents/<метка>.plist` на маке,
+`~/.config/systemd/user/semaagent.service` на Linux. Служба запускает
+агента с `-daemon` (без Сёмы он живёт и ждёт подключения) и `-update-via`.
+Метка и `-link` прежней службы сохраняются. Подключить Сёму потом — окно
+Sema Desk на маке или `semaagent -enroll <код> -sema <адрес> -add`.
+
+На Linux служба живёт, пока человек в системе; чтобы и без входа —
+`sudo loginctl enable-linger $USER` (сценарий напомнит). Нет сеанса
+`systemd --user` (ssh без lingering, контейнер) — файлы разложены, а
+запустить службу сценарий попросит руками.
+
+Пакет `SemaInstaller.pkg` (`pkg/build.sh`) кладёт тот же `install.sh` с
+бинарниками и Sema Desk в `/Library/Application Support/SemaAgent`, а
+`postinstall` запускает его от имени вошедшего человека в его сеансе
+launchd (`launchctl asuser`). Журнал установки пакета —
+`/var/log/install.log`.
 
 ## Linux: служба системы
 
@@ -75,14 +79,14 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now semaagent semaagent-update.path
 ```
 
-## Мак
+## Мак: из исходников
 
 ```sh
-./deploy/install-mac.sh sema.local:8766
+./deploy/install-mac.sh            # флаги — те же, что у install.sh
 ```
 
-Скрипт собирает бинарник, кладёт в `~/.local/bin`, разворачивает шаблон
-plist с настоящими путями и перезагружает службу. `launchctl bootout` перед
+Скрипт собирает бинарник и ставит его тем же `install.sh --from`: служба
+описана в одном месте. `launchctl bootout` перед
 `bootstrap`, а не `kickstart`: `kickstart` перезапускает процесс по уже
 загруженному описанию и изменений в plist не видит. И **после `bootout`
 надо ждать**, пока служба действительно ушла: он возвращается раньше, чем
@@ -102,7 +106,8 @@ launchd её убрал, и следующий `bootstrap` падает с «Inp
 ## Проверка после установки
 
 1. Служба поднялась: `systemctl --user status semaagent`
-   (`launchctl print gui/$UID/org.example.semaagent` на маке).
+   (`launchctl print gui/$UID/<метка>` на маке; метка — имя файла
+   `~/Library/LaunchAgents/*.semaagent.plist`).
 2. Провод жив: в журнале строка о подключении к Сёме
    (`journalctl --user -u semaagent -f`, на маке `~/.sema-agent/agent.log`).
 3. Агент виден Сёме: экран «Агенты» — имя, отпечаток, **роль** и версия.
@@ -119,12 +124,11 @@ launchd её убрал, и следующий `bootstrap` падает с «Inp
 агента заново не надо, одноразовый код второй раз не нужен.
 
 ```sh
-# Linux
-install -m 0755 /tmp/semaagent ~/.local/bin/semaagent
-systemctl --user restart semaagent
+# служба человека, мак и Linux: тот же сценарий поверх
+curl -fsSL https://github.com/PavluninVladimir/sema-agent/releases/latest/download/install.sh | sh
 
-# мак
-./deploy/install-mac.sh sema.local:8766
+# из исходников на маке
+./deploy/install-mac.sh
 ```
 
 Живой процесс держит свой файл открытым, поэтому бинарник кладётся рядом и
@@ -163,8 +167,8 @@ build`, `-X main.Version=…`), поэтому собирать надо чер�
 |---|---|---|
 | `semaagent-gate.service` | `request` | `semaagent-gate-update.service` от root по файлу-просьбе (`.path`) |
 | `semaagent.service` | `request` | `semaagent-update.service` от root по файлу-просьбе (`.path`) |
-| `semaagent.user.service` | `systemd-user:semaagent` | сам агент, временной службой `systemd-run --user` |
-| `semaagent.plist` | `launchd:<метка>` | сам агент, отдельным процессом |
+| служба человека на Linux (`install.sh`) | `systemd-user:semaagent` | сам агент, временной службой `systemd-run --user` |
+| служба человека на маке (`install.sh`) | `launchd:<метка>` | сам агент, отдельным процессом |
 
 Системной службе бинарник не принадлежит (`/usr/local/bin`), и шлюз,
 смотрящий в интернет, переписать его не может: по слову Сёмы он только

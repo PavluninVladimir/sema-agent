@@ -1,0 +1,27 @@
+#!/bin/sh
+# SemaInstaller.pkg ставится от root, а агент — служба человека: бинарник
+# в его ~/.local/bin, служба в его LaunchAgents, удостоверения в его
+# ~/.sema-agent. Поэтому дальше всё — install.sh от имени того, кто сейчас
+# вошёл в систему; в его сеансе launchd (launchctl asuser), иначе служба
+# не поднимется до следующего входа.
+#
+# Пакет раскладывает содержимое в /Library/Application Support/SemaAgent;
+# установщик macOS передаёт этот путь вторым аргументом. Вывод — в
+# /var/log/install.log.
+set -eu
+
+src="${2:-}"
+if [ ! -f "$src/install.sh" ]; then
+	src="/Library/Application Support/SemaAgent"
+fi
+
+user=$(stat -f %Su /dev/console 2>/dev/null || true)
+case "$user" in
+"" | root | loginwindow | _mbsetupuser)
+	echo "SemaInstaller: в системе никто не вошёл — агент ставится человеку. Войдите и откройте пакет снова." >&2
+	exit 1
+	;;
+esac
+uid=$(id -u "$user")
+
+exec launchctl asuser "$uid" sudo -H -u "$user" /bin/sh "$src/install.sh" --from "$src"
