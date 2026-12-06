@@ -121,7 +121,9 @@ var (
 	warnMarks = []string{"eof", "connection refused", "reset by peer", "попробую через", "timeout",
 		"нет ответа", "закрываю", "неудачн", "отсеял", "dial tcp", "read tcp", "не спросили", "no route", "молчит",
 		// область памяти не выдана — решение человека, а не сбой
-		"не выдан"}
+		"не выдан",
+		// предупреждение macOS приложению: работе не мешает, но чинить надо
+		"warning"}
 )
 
 // Classify — раздел и уровень строки журнала (без даты и времени).
@@ -162,6 +164,20 @@ func Classify(text string) (section, level string) {
 
 var stamp = regexp.MustCompile(`^(\d{4})/(\d{2})/(\d{2}) (\d{2}:\d{2}:\d{2}) (.*)$`)
 
+// appleStamp — строка, которую macOS пишет от имени приложения (NSLog):
+// «2026-12-06 20:11:37.164 SemaDesk[20018:23391769] WARNING: …». Вывод
+// приложения агент переписывает своим журналом (appLog), но такие строки
+// уже лежат в файлах: без разбора они шли в «Прочее» без времени.
+var appleStamp = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})\.\d+ \S+\[\d+:[0-9a-fx]+\] (.*)$`)
+
+// appText — строка приложения без отметки macOS: время ставит журнал агента.
+func appText(line string) string {
+	if m := appleStamp.FindStringSubmatch(line); m != nil {
+		return m[3]
+	}
+	return line
+}
+
 // ParseJournal — записи из строк журнала. Строка без даты (продолжение
 // многострочного сообщения) дописывается к предыдущей записи.
 func ParseJournal(r io.Reader) []Entry {
@@ -171,6 +187,13 @@ func ParseJournal(r io.Reader) []Entry {
 	for sc.Scan() {
 		line := strings.TrimRight(sc.Text(), "\r")
 		if line == "" {
+			continue
+		}
+		if a := appleStamp.FindStringSubmatch(line); a != nil {
+			text := "приложение: " + a[3]
+			sec, lvl := Classify(text)
+			out = append(out, Entry{At: a[1] + " " + a[2], Section: sec, Level: lvl,
+				Text: clip(text, journalMaxText), Fix: FixFor(text)})
 			continue
 		}
 		m := stamp.FindStringSubmatch(line)
