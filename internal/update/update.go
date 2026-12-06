@@ -266,7 +266,7 @@ func (c *Client) Fetch(ctx context.Context, rel Release, asset, dir string) (str
 		return "", fmt.Errorf("%s: %w", asset, err)
 	}
 	defer body.Close()
-	tmp, err := os.CreateTemp(dir, ".semaagent-новый-*")
+	tmp, err := os.CreateTemp(dir, ".semaagent-new-*")
 	if err != nil {
 		return "", err
 	}
