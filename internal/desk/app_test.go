@@ -396,3 +396,24 @@ func TestStateCarriesAgentVersion(t *testing.T) {
 		t.Fatalf("строка состояния: %s", raw)
 	}
 }
+
+// Выпуска Sema Desk ещё нет, а прежнее SemaMac.app на месте: значок
+// показывает оно, а не пропадает.
+func TestAppFallsBackToSemaMacUntilSemaDesk(t *testing.T) {
+	rel := &fakeReleases{fail: true}
+	_, client := rel.serve(t)
+	a := testApps(t, client)
+	old := filepath.Join(a.tools(), "SemaMac.app", "Contents", "MacOS", "semadesk")
+	if err := os.MkdirAll(filepath.Dir(old), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(old, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ { // и сразу после неудачи, и из памяти о ней
+		bin, err := a.Binary(context.Background())
+		if err != nil || bin != old {
+			t.Fatalf("проход %d: %q, %v", i, bin, err)
+		}
+	}
+}

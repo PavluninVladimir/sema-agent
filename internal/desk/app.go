@@ -109,16 +109,27 @@ func (a *apps) Binary(ctx context.Context) (string, error) {
 	if !a.failed.IsZero() && time.Since(a.failed) < appRetry {
 		err := a.failErr
 		a.mu.Unlock()
-		return "", err
+		return a.legacyOr(err)
 	}
 	a.mu.Unlock()
 	if _, _, err := a.Refresh(ctx); err != nil {
 		a.mu.Lock()
 		a.failed, a.failErr = time.Now(), err
 		a.mu.Unlock()
-		return "", err
+		return a.legacyOr(err)
 	}
 	return appBinary(a.appPath()), nil
+}
+
+// legacyOr — Sema Desk не поставился (выпуска ещё нет, сети нет), а
+// прежнее приложение SemaMac.app лежит на месте: пусть работает оно, чем
+// никакого значка. Уберётся само после установки Sema Desk.
+func (a *apps) legacyOr(err error) (string, error) {
+	old := filepath.Join(a.tools(), "SemaMac.app", "Contents", "MacOS", "semadesk")
+	if _, serr := os.Stat(old); serr == nil {
+		return old, nil
+	}
+	return "", err
 }
 
 // Refresh — спросить последний выпуск и поставить, если он новее
