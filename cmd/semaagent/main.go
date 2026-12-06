@@ -45,6 +45,7 @@ import (
 	"github.com/PavluninVladimir/sema-agent/internal/gate"
 	semalink "github.com/PavluninVladimir/sema-agent/internal/link"
 	"github.com/PavluninVladimir/sema-agent/internal/lsp"
+	"github.com/PavluninVladimir/sema-agent/internal/update"
 )
 
 // candidateCapabilities — что машина вообще умеет, без учёта роли.
@@ -123,6 +124,11 @@ type agentFlags struct {
 	// gateHTTP — петля, откуда берёт запросы край (nginx).
 	gateSema, gateHTTP, gateDomain *string
 	gateACME                       *bool
+	// обновление: номер, способ установки на этой машине, как часто
+	// проверять выпуски и режим установщика (agent-self-update)
+	version, updateApply                             *bool
+	updateVia, updateRepo, updateWant, updateRestart *string
+	updateCheck                                      *time.Duration
 }
 
 func newFlags(fs *flag.FlagSet) *agentFlags {
@@ -144,6 +150,15 @@ func newFlags(fs *flag.FlagSet) *agentFlags {
 		gateDomain: fs.String("gate-domain", "", "шлюз: имя, под которым Сёма видна снаружи"),
 		gateACME: fs.Bool("gate-acme", false, "шлюз: получать публичный сертификат самому (запасной путь; "+
 			"нужны свободные 80 и 443 — там, где край держит nginx, включать не надо)"),
+		version: fs.Bool("version", false, "напечатать номер версии и выйти"),
+		updateVia: fs.String("update-via", "", "как ставится обновление на этой машине: request (системная служба, "+
+			"бинарник меняет установщик от root), launchd:<метка> или systemd-user:<служба>; пусто — не ставить"),
+		updateCheck: fs.Duration("update-check", 6*time.Hour, "как часто проверять выпуски; 0 — только по вопросу Сёмы"),
+		updateRepo:  fs.String("update-repo", update.DefaultRepo, "репозиторий GitHub с выпусками агента"),
+		updateApply: fs.Bool("update-apply", false, "установщик: поставить выпуск, перезапустить службу и выйти"),
+		updateWant:  fs.String("update-want", "", "установщик: какой номер ставить; пусто — из просьбы <дом>/update/request"),
+		updateRestart: fs.String("update-restart", "", "установщик: как перезапустить службу — systemd:<служба>, "+
+			"systemd-user:<служба> или launchd:<метка>"),
 	}
 }
 
@@ -156,6 +171,14 @@ func main() {
 	maxServers, idleMin := f.maxServers, f.idleMin
 
 	log.SetOutput(os.Stderr) // stdout занят разговором по stdio
+
+	if *f.version {
+		fmt.Println(Version)
+		return
+	}
+	if *f.updateApply {
+		os.Exit(runInstaller(f))
+	}
 
 	// хук памяти: событие приходит на стандартный вход, ответ уходит на
 	// стандартный выход. Код возврата всегда нулевой — сессия агента
@@ -207,6 +230,11 @@ func main() {
 		}
 		door = l
 		defer door.Close()
+		// отметка для установщика: по ней он понимает, что новая версия
+		// поднялась, а без неё через минуту вернул бы прежнюю
+		if err := update.MarkRunning(*home, Version); err != nil {
+			log.Printf("обновление: отметка запуска не записалась: %v", err)
+		}
 	} else if localAlive(sock) {
 		// демон уже запущен — работаем тонкой обёрткой: языковой сервер
 		// поднимается один раз на всех клиентов, а не по разу на каждого
@@ -258,6 +286,13 @@ func main() {
 			handlers = agentHandlers(srv)
 		}
 		conn = semalink.New(id, *link, caps, string(role), Version, handlers)
+		// обновление не способность: методы есть у любой роли, а что
+		// ставить, решает агент — последний выпуск со сверкой суммы
+		checker := newChecker(f, *home)
+		for name, h := range updateHandlers(checker) {
+			conn.Handle(name, h)
+		}
+		go checker.Loop(context.Background())
 		toSema = conn
 		srv.sema = conn
 		// рабочий стол: значок у часов, уведомления Сёмы и добор

@@ -22,6 +22,11 @@
 # флагом -gate-acme и нужен только там, где перед шлюзом нет ничего;
 # ему требуются свободные 80 и 443, иначе служба откажется запускаться.
 #
+# Обновление: шлюз сам проверяет выпуски и по слову Сёмы только пишет
+# просьбу (-update-via request). Бинарник меняет установщик от root —
+# semaagent-gate-update.path и .service рядом: процесс, смотрящий в
+# интернет, переписать свой бинарник не может (ProtectSystem=strict).
+#
 # Порядок установки и то, что обязан делать nginx, — deploy/README.md.
 
 [Unit]
@@ -43,6 +48,7 @@ ExecStart=/usr/local/bin/semaagent \
   -gate-sema @ПОРТ_СЁМЕ@ \
   -gate-http @ПОРТ_БРАУЗЕРАМ@ \
   -gate-domain @ДОМЕН@ \
+  -update-via request \
   -home %S/semagate
 
 Restart=always

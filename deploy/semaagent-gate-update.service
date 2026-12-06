@@ -1,0 +1,18 @@
+# Установщик обновления шлюза: последний выпуск sema-agent с GitHub, сверка
+# SHA256, пробный запуск с -version, замена бинарника с копией прежнего,
+# перезапуск шлюза. Новая версия не отметилась за минуту — прежний
+# бинарник возвращается. Итог — /var/lib/semagate/update/result.json, его
+# видно на экране шлюза в Сёме.
+
+[Unit]
+Description=Обновление Сёма-шлюза
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/semaagent -update-apply -update-restart systemd:semaagent-gate -home /var/lib/semagate
+UMask=0022
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes

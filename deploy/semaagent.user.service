@@ -18,7 +18,9 @@ After=network-online.target
 Type=simple
 # каталог состояния тот же, что на маке: ~/.sema-agent, права 0600 на
 # файлах ставит сам агент
-ExecStart=%h/.local/bin/semaagent -link @АДРЕС_СЁМЫ@ -home %h/.sema-agent
+# обновление: бинарник в ~/.local/bin принадлежит человеку, и установщик
+# агент запускает сам — своей временной службой (systemd-run)
+ExecStart=%h/.local/bin/semaagent -link @АДРЕС_СЁМЫ@ -update-via systemd-user:semaagent -home %h/.sema-agent
 
 # PATH задан нарочно: житель машины ищет на диске языковые серверы, ctags и
 # ripgrep, а служба получает урезанный PATH. Без ~/go/bin в нём не находится

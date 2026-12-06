@@ -1,0 +1,16 @@
+# Установщик обновления шлюза просыпается по просьбе: шлюз по слову Сёмы
+# пишет номер выпуска в /var/lib/semagate/update/request, systemd замечает
+# файл и запускает semaagent-gate-update.service от root. Установщик
+# забирает просьбу сразу (иначе PathExists будил бы его по кругу).
+#
+# Ставить вместе с semaagent-gate.service, см. deploy/README.md, раздел
+# «Обновление».
+
+[Unit]
+Description=Просьба обновить Сёма-шлюз
+
+[Path]
+PathExists=/var/lib/semagate/update/request
+
+[Install]
+WantedBy=multi-user.target

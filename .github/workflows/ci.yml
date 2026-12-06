@@ -29,3 +29,54 @@ jobs:
       - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Выпуск: каждое слияние в main после зелёных проверок — номер
+  # «главная.младшая.выпуск» (version.sh), четыре бинарника и SHA256SUMS.
+  # Этот выпуск агент сам находит и ставит (изменение agent-self-update).
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [agent, secrets]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: publish-sema-agent
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # номер выпуска считается по истории main — нужна вся история
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Номер выпуска
+        run: |
+          VERSION=$(SEMA_AGENT_RELEASE=1 ./version.sh)
+          if ! printf '%s\n' "$VERSION" | grep -Eqx '[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6}'; then
+            echo "Номер выпуска не сложился: «$VERSION»"
+            exit 1
+          fi
+          echo "Выпуск $VERSION"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+      - name: Бинарники и суммы
+        run: |
+          make dist VERSION="$VERSION"
+          cd dist && shasum -a 256 -c SHA256SUMS
+      - name: Бинарник называет свой номер
+        run: |
+          test "$(dist/semaagent-linux-amd64 -version)" = "$VERSION"
+      - name: Публикация выпуска
+        run: |
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" != "$GITHUB_SHA" ]; then
+            echo "Основная ветка уже обновилась, этот запуск пропущен."
+            exit 0
+          fi
+          if ! gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "sema-agent $VERSION" --generate-notes --latest \
+              dist/semaagent-linux-amd64 dist/semaagent-linux-arm64 \
+              dist/semaagent-darwin-amd64 dist/semaagent-darwin-arm64 dist/SHA256SUMS
+          fi

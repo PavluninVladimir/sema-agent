@@ -26,7 +26,9 @@ Group=semaagent
 # удостоверение агента и сокет местной двери сосед по машине не читает
 StateDirectory=semaagent
 StateDirectoryMode=0700
-ExecStart=/usr/local/bin/semaagent -link @АДРЕС_СЁМЫ@ -home %S/semaagent
+# обновление: служба только пишет просьбу, бинарник меняет установщик
+# от root (semaagent-update.path и .service рядом)
+ExecStart=/usr/local/bin/semaagent -link @АДРЕС_СЁМЫ@ -update-via request -home %S/semaagent
 
 # упал — поднимаем; растущую паузу переподключения агент держит сам,
 # поэтому службе хватает секунд пяти

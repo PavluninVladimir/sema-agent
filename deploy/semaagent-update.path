@@ -1,0 +1,16 @@
+# Установщик обновления жителя машины просыпается по просьбе: житель по
+# слову Сёмы пишет номер выпуска в /var/lib/semaagent/update/request,
+# systemd замечает файл и запускает semaagent-update.service от root.
+# Установщик забирает просьбу сразу (иначе PathExists будил бы его по кругу).
+#
+# Ставить вместе с semaagent.service, см. deploy/README.md, раздел
+# «Обновление».
+
+[Unit]
+Description=Просьба обновить жителя машины
+
+[Path]
+PathExists=/var/lib/semaagent/update/request
+
+[Install]
+WantedBy=multi-user.target
