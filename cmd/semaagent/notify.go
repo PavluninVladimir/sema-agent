@@ -4,6 +4,10 @@ package main
 // показывает и отвечает, показал ли. Пропущенное за время сна ноутбука
 // он добирает сам при подключении — push по проводу этого не покрывает,
 // а терять записи нельзя.
+//
+// Сём бывает несколько (agent-many-semas): у каждой своя нумерация
+// записей и свой state.json в её папке, а запись помнит, откуда пришла,
+// — нажатие открывает экран там.
 
 import (
 	"context"
@@ -20,16 +24,19 @@ import (
 
 	"github.com/PavluninVladimir/sema-agent/internal/desk"
 	semalink "github.com/PavluninVladimir/sema-agent/internal/link"
+	"github.com/PavluninVladimir/sema-agent/internal/semas"
 )
 
 // notifier — показ уведомлений и значок в строке меню.
 type notifier struct {
-	desk *desk.Desk
-	conn *semalink.Conn
-	home string
+	desk  *desk.Desk
+	home  string
+	fleet *fleet // провода ко всем Сёмам; nil — в тестах
 
-	mu   sync.Mutex
-	last int64 // номер последней показанной записи
+	mu    sync.Mutex
+	last  int64             // номер последней показанной записи главной
+	lasts map[string]int64  // то же у остальных, по ключу
+	dirs  map[string]string // папка Сёмы: там её state.json
 }
 
 // deskState — что агент помнит между запусками. Сёма помнит
@@ -40,15 +47,17 @@ type deskState struct {
 
 func statePath(home string) string { return filepath.Join(home, "state.json") }
 
-func newNotifier(home string, conn *semalink.Conn) *notifier {
-	n := &notifier{conn: conn, home: home}
-	if raw, err := os.ReadFile(statePath(home)); err == nil {
-		var st deskState
-		if json.Unmarshal(raw, &st) == nil {
-			n.last = st.Last
-		}
+func readLast(dir string) int64 {
+	var st deskState
+	if raw, err := os.ReadFile(statePath(dir)); err == nil {
+		_ = json.Unmarshal(raw, &st)
 	}
-	n.desk = desk.New(home, n.open, n.reconnect)
+	return st.Last
+}
+
+func newNotifier(home string) *notifier {
+	n := &notifier{home: home, last: readLast(home), lasts: map[string]int64{}, dirs: map[string]string{"": home}}
+	n.desk = desk.New(home, func(screen string) { n.openAt("", screen) }, func() { n.reconnectAt("") })
 	n.desk.AgentVersion(Version)
 	return n
 }
@@ -56,41 +65,79 @@ func newNotifier(home string, conn *semalink.Conn) *notifier {
 // Start — поднять рабочий стол: значок в строке меню и помощника.
 func (n *notifier) Start() { n.desk.Start() }
 
-// save — номер последней показанной записи. Двигается только после
+// save — номер последней показанной записи главной.
+func (n *notifier) save(id int64) { n.saveFor("", id) }
+
+// saveFor — номер последней показанной записи. Двигается только после
 // показа: перезапуск не должен показывать старое заново.
-func (n *notifier) save(id int64) {
+func (n *notifier) saveFor(key string, id int64) {
 	n.mu.Lock()
-	if id > n.last {
-		n.last = id
+	var last int64
+	if key == "" {
+		if id > n.last {
+			n.last = id
+		}
+		last = n.last
+	} else {
+		if id > n.lasts[key] {
+			n.lasts[key] = id
+		}
+		last = n.lasts[key]
 	}
-	last := n.last
+	dir := n.dirs[key]
 	n.mu.Unlock()
+	if dir == "" {
+		return
+	}
 	raw, err := json.Marshal(deskState{Last: last})
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(statePath(n.home), raw, 0o600)
+	_ = os.WriteFile(statePath(dir), raw, 0o600)
 }
 
-// show — показать запись. Ответ честный: Сёма пометит доставленной
+func (n *notifier) lastOf(key string) int64 {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if key == "" {
+		return n.last
+	}
+	return n.lasts[key]
+}
+
+// show — показать запись главной.
+func (n *notifier) show(c desk.Card) (any, error) { return n.showFor("", c) }
+
+// showFor — показать запись. Ответ честный: Сёма пометит доставленной
 // только то, что человек мог увидеть.
-func (n *notifier) show(c desk.Card) (any, error) {
+func (n *notifier) showFor(key string, c desk.Card) (any, error) {
+	c.Sema = key
 	if err := n.desk.Show(c); err != nil {
 		return map[string]any{"показал": false, "почему": err.Error()}, nil
 	}
-	n.save(c.ID)
+	n.saveFor(key, c.ID)
 	return map[string]any{"показал": true}, nil
 }
 
-// handlers — способность «уведомления» с этой стороны провода.
-func (n *notifier) handlers() map[string]semalink.Handler {
+// handlersFor — способность «уведомления» с этой стороны провода к одной
+// Сёме.
+func (n *notifier) handlersFor(s semas.Sema) map[string]semalink.Handler {
+	key := s.Key
+	n.mu.Lock()
+	n.dirs[key] = s.Dir
+	if key != "" {
+		if _, ok := n.lasts[key]; !ok {
+			n.lasts[key] = readLast(s.Dir)
+		}
+	}
+	n.mu.Unlock()
 	return map[string]semalink.Handler{
 		"уведомления.показать": func(ctx context.Context, params json.RawMessage) (any, error) {
 			var c desk.Card
 			if err := json.Unmarshal(params, &c); err != nil {
 				return nil, fmt.Errorf("уведомление не разобрано: %w", err)
 			}
-			return n.show(c)
+			return n.showFor(key, c)
 		},
 		"уведомления.счётчик": func(ctx context.Context, params json.RawMessage) (any, error) {
 			var p struct {
@@ -98,10 +145,8 @@ func (n *notifier) handlers() map[string]semalink.Handler {
 				Addr string `json:"адрес"`
 			}
 			_ = json.Unmarshal(params, &p)
-			n.desk.Count(p.Wait)
-			if p.Addr != "" {
-				n.desk.Address(p.Addr)
-			}
+			n.desk.SemaCount(key, p.Wait)
+			n.desk.SemaAddress(key, p.Addr)
 			return map[string]any{"принял": true}, nil
 		},
 	}
@@ -109,15 +154,12 @@ func (n *notifier) handlers() map[string]semalink.Handler {
 
 // catchUp — добрать пропущенное: связь появилась, а записи за время сна
 // ноутбука ждут у Сёмы.
-func (n *notifier) catchUp() {
+func (n *notifier) catchUp(key string, conn *semalink.Conn) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	n.mu.Lock()
-	after := n.last
-	n.mu.Unlock()
-	raw, err := n.conn.Call(ctx, "уведомления.лента", map[string]any{"после": after, "сколько": 20})
+	raw, err := conn.Call(ctx, "уведомления.лента", map[string]any{"после": n.lastOf(key), "сколько": 20})
 	if err != nil {
-		log.Printf("уведомления: пропущенное не спросили: %v", err)
+		log.Printf("уведомления: пропущенное не спросили%s: %v", fromSema(key), err)
 		return
 	}
 	var res struct {
@@ -126,33 +168,46 @@ func (n *notifier) catchUp() {
 		Addr  string      `json:"адрес"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
-		log.Printf("уведомления: лента не разобрана: %v", err)
+		log.Printf("уведомления: лента не разобрана%s: %v", fromSema(key), err)
 		return
 	}
-	if res.Addr != "" {
-		n.desk.Address(res.Addr)
-	}
-	n.desk.Count(res.Wait)
+	n.desk.SemaAddress(key, res.Addr)
+	n.desk.SemaCount(key, res.Wait)
 	for _, c := range res.Cards {
-		if _, err := n.show(c); err != nil {
+		if _, err := n.showFor(key, c); err != nil {
 			log.Printf("уведомления: %v", err)
 		}
 	}
 	if len(res.Cards) > 0 {
-		log.Printf("уведомления: показал пропущенное: %d", len(res.Cards))
+		log.Printf("уведомления: показал пропущенное%s: %d", fromSema(key), len(res.Cards))
 	}
 }
 
-// open — нажали на уведомление или на пункт меню: открываем нужное в
-// браузере. Агент сам ничего не выполняет — только показывает.
-func (n *notifier) open(screen string) {
+func fromSema(key string) string {
+	if key == "" {
+		return ""
+	}
+	return " у " + key
+}
+
+// openAt — нажали на уведомление или на пункт меню: открываем нужное в
+// браузере, у той Сёмы, откуда запись. Агент сам ничего не выполняет —
+// только показывает.
+func (n *notifier) openAt(key, screen string) {
 	if screen == "$журнал" {
 		_ = exec.Command("/usr/bin/open", filepath.Join(n.home, "agent.log")).Run()
 		return
 	}
-	addr := strings.TrimRight(n.desk.Addr(), "/")
+	addr := strings.TrimRight(n.desk.SemaAddr(key), "/")
+	if addr == "" && n.fleet != nil {
+		for _, s := range n.fleet.list() {
+			if s.Key == key {
+				addr = strings.TrimRight(s.Addr, "/")
+			}
+		}
+	}
 	if addr == "" {
-		log.Printf("уведомления: адрес Сёмы неизвестен, открывать нечего")
+		log.Printf("уведомления: адрес Сёмы%s неизвестен, открывать нечего", fromSema(key))
 		return
 	}
 	_ = exec.Command("/usr/bin/open", screenURL(addr, screen)).Run()
@@ -168,18 +223,30 @@ func screenURL(addr, screen string) string {
 	return strings.TrimRight(addr, "/") + "/#screen=" + url.PathEscape(screen)
 }
 
-// reconnect — «Переподключиться» из меню: рвём соединение, провод
+// reconnectAt — «Переподключиться» из меню: рвём соединение, провод
 // перезвонит сам.
-func (n *notifier) reconnect() {
-	log.Printf("связь с Сёмой: переподключаюсь по просьбе человека")
-	n.conn.Reconnect()
+func (n *notifier) reconnectAt(key string) {
+	if n.fleet != nil {
+		n.fleet.reconnect(key)
+	}
 }
 
-// linkState — связь появилась или пропала: значок в строке меню говорит ровно
-// об этом, а появление связи повод добрать пропущенное.
-func (n *notifier) linkState(up bool, why string) {
-	n.desk.Link(up, time.Now(), why)
-	if up {
-		go n.catchUp()
+// stateFor — связь с Сёмой появилась или пропала: значок в строке меню
+// говорит ровно об этом, а появление связи повод добрать пропущенное.
+func (n *notifier) stateFor(key string, conn *semalink.Conn) func(up bool, why string) {
+	return func(up bool, why string) {
+		n.desk.SemaLink(key, up, time.Now(), why)
+		if up {
+			go n.catchUp(key, conn)
+		}
 	}
+}
+
+// semasChanged — состав Сём для окна.
+func (n *notifier) semasChanged(list []semas.Sema) {
+	infos := make([]desk.SemaInfo, 0, len(list))
+	for _, s := range list {
+		infos = append(infos, desk.SemaInfo{Key: s.Key, Name: s.Name(), Addr: s.Addr, Agent: s.ID.Name})
+	}
+	n.desk.SetSemas(infos)
 }
