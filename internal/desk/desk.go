@@ -95,6 +95,11 @@ type state struct {
 	AgentNewer string `json:"агент_новая,omitempty"`
 	AgentPage  string `json:"агент_экран,omitempty"`
 	UpdateErr  string `json:"обновление_ошибка,omitempty"`
+	// Updating — что идёт прямо сейчас («Ставлю агента 1.0.10: 3,1 из 12
+	// МБ»); пока не пусто, кнопки обновления не запускают второго.
+	// UpdateNote — чем кончилось без ошибки («Обновлений нет · 20:45»)
+	Updating   string `json:"обновление_идёт,omitempty"`
+	UpdateNote string `json:"обновление_итог,omitempty"`
 	// несколько Сём: список, назначения папок и ход подключения из окна
 	Semas   []SemaView   `json:"сёмы"`
 	Folders []FolderView `json:"папки"`
@@ -483,7 +488,7 @@ func (d *Desk) fromHelper(line []byte) {
 		case "журнал":
 			d.open("$журнал")
 		case "обновить приложение":
-			go d.checkApp(true)
+			go d.updateApp()
 		case "обновить агента":
 			go d.updateAgent()
 		case "проверить обновления":

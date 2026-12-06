@@ -136,7 +136,9 @@ func runInstaller(f *agentFlags) int {
 		Client:  update.NewClient(*f.updateRepo),
 		Restart: restart,
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	// на медленной сети 12 МБ идут минутами (6 декабря 2026 — 34 КБ/с);
+	// тишину ловит сам клиент, а этот срок — только последняя граница
+	ctx, cancel := context.WithTimeout(context.Background(), update.InstallLimit)
 	defer cancel()
 	res := in.Run(ctx)
 	if !res.OK {
