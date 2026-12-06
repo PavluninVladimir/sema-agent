@@ -48,6 +48,7 @@ func newNotifier(home string, conn *semalink.Conn) *notifier {
 		}
 	}
 	n.desk = desk.New(home, n.open, n.reconnect)
+	n.desk.AgentVersion(Version)
 	return n
 }
 
