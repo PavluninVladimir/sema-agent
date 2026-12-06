@@ -280,6 +280,23 @@ func tryPlace(base, sub, p string, wantDir bool) resolved {
 type principlesKeeper struct {
 	mu   sync.Mutex
 	seen map[string]time.Time
+	// refused — файлы, принципы которых Сёма не принял, потому что паре
+	// «агент разработки + папка» не выдана область. Это решение человека, а
+	// не сбой: до него журнал не повторяет одно и то же на каждом старте
+	// сессии, а Сёма спрашивается не чаще refusedRetry.
+	refused map[string]time.Time
+}
+
+// refusedRetry — через сколько снова спросить Сёму, когда область не
+// выдана: человек мог выдать её на экране «Память».
+const refusedRetry = time.Hour
+
+// areaRefused — Сёма отказал потому, что область памяти не выдана (текст
+// отказа — engine.errMemoryDenied у Сёмы; его же узнаёт журнал Sema Desk и
+// ставит кнопку «Выдать области памяти»).
+func areaRefused(err error) bool {
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "область памяти") && strings.Contains(low, "не выдана")
 }
 
 // principlesMaybe — разобрать CLAUDE.md корня работы и отправить Сёме,
@@ -299,6 +316,10 @@ func (s *server) principlesMaybe(root, client string) {
 		s.principles.seen = map[string]time.Time{}
 	}
 	if last, ok := s.principles.seen[file]; ok && last.Equal(st.ModTime()) {
+		s.principles.mu.Unlock()
+		return
+	}
+	if at, ok := s.principles.refused[file]; ok && time.Since(at) < refusedRetry {
 		s.principles.mu.Unlock()
 		return
 	}
@@ -325,9 +346,24 @@ func (s *server) sendPrinciples(root, file, client string) {
 		// снимаем, иначе пачка не уйдёт до правки файла
 		s.principles.mu.Lock()
 		delete(s.principles.seen, file)
+		_, told := s.principles.refused[file]
+		if areaRefused(err) {
+			if s.principles.refused == nil {
+				s.principles.refused = map[string]time.Time{}
+			}
+			s.principles.refused[file] = time.Now()
+		}
 		s.principles.mu.Unlock()
-		log.Printf("принципы из %s не дошли до Сёмы: %v", file, err)
+		if !areaRefused(err) {
+			log.Printf("принципы из %s не дошли до Сёмы: %v", file, err)
+		} else if !told {
+			log.Printf("принципы из %s не отправлены: %v. Не выдавать — тоже ответ: спрошу снова через час, "+
+				"в журнал больше не пишу", file, err)
+		}
 		return
 	}
+	s.principles.mu.Lock()
+	delete(s.principles.refused, file)
+	s.principles.mu.Unlock()
 	log.Printf("принципы из %s: %d привязок, Сёма: %s", file, len(items), strings.TrimSpace(string(reply)))
 }
