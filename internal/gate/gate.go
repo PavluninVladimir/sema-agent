@@ -113,6 +113,7 @@ type Gateway struct {
 	filter *filter
 	tls    *tlsClient
 	acme   *acmeManager // запасной путь: свой сертификат. nil — край держит сосед
+	keep   *keeper      // постоянное соединение или поток на запрос (keep.go)
 
 	mu      sync.Mutex
 	waiting map[string]chan net.Conn // потоки, ожидающие соединения от Сёмы
@@ -132,6 +133,7 @@ func New(cfg Config, sema Caller) *Gateway {
 	}
 	g := &Gateway{cfg: cfg, sema: sema, clock: time.Now, waiting: map[string]chan net.Conn{}}
 	g.filter = newFilter(cfg, g.clock)
+	g.keep = g.newKeeper()
 	return g
 }
 
@@ -333,7 +335,7 @@ func (g *Gateway) Handler() http.Handler {
 			// хост в адресе не значит ничего: соединение приходит от Сёмы, и
 			// транспорт зовёт наш dial, а не разрешает имя
 			p.Out.URL.Scheme = "http"
-			p.Out.URL.Host = "сёма"
+			p.Out.URL.Host = upstreamHost
 			p.Out.Host = p.In.Host
 			// Настоящий адрес обратившегося ставим сами, а не SetXForwarded:
 			// тот берёт его из RemoteAddr, а за nginx это всегда петля — в
@@ -342,14 +344,8 @@ func (g *Gateway) Handler() http.Handler {
 			p.Out.Header.Set("X-Forwarded-Proto", scheme(p.In))
 			p.Out.Header.Set("X-Forwarded-Host", p.In.Host)
 		},
-		Transport: &http.Transport{
-			DialContext: g.stream,
-			// соединения не переиспользуем: каждое — свой поток до Сёмы, и
-			// держать их простаивающими значит держать открытыми сокеты
-			// через полмира
-			DisableKeepAlives:     true,
-			ResponseHeaderTimeout: 2 * time.Minute,
-		},
+		// по постоянному соединению, если Сёма умеет, иначе поток на запрос
+		Transport: g.keep,
 		// потоково: сотня мегабайт вложения не должна оказаться в памяти
 		FlushInterval: -1,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
