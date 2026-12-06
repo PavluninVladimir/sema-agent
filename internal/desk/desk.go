@@ -1,11 +1,11 @@
-// Package desk — житель машины на рабочем столе: значок у часов и
+// Package desk — агент на рабочем столе: значок в строке меню и
 // уведомления Сёмы.
 //
 // Значок и настоящее уведомление — это Cocoa, а агент написан на Go без
-// cgo. Поэтому рисует приложение sema-mac: маленький бандл с LSUIElement
-// (нет значка в Dock), который житель машины берёт готовым из выпуска
+// cgo. Поэтому рисует приложение Sema Desk: маленький бандл с LSUIElement
+// (нет значка в Dock), который агент берёт готовым из выпуска
 // (app.go), держит своим потомком и сам обновляет. Общение — строки JSON
-// по трубе (PROTOCOL.md в sema-mac): вниз состояние и уведомления, вверх
+// по трубе (PROTOCOL.md в sema-desk): вниз состояние и уведомления, вверх
 // нажатия и ответ «показал».
 //
 // Приложения не достать — уведомления всё равно показываются, через
@@ -46,7 +46,7 @@ type Desk struct {
 	reconnect func()
 
 	apps *apps
-	// logPath — журнал жителя (под launchd это agent.log в доме): его
+	// logPath — журнал агента (под launchd это agent.log в доме): его
 	// строки, разложенные по разделам, показывает окно приложения
 	logPath string
 
@@ -62,7 +62,7 @@ type Desk struct {
 	version string               // версия приложения из его «привет»
 }
 
-// appProtocol — номер разговора с приложением, который понимает житель.
+// appProtocol — номер разговора с приложением, который понимает агент.
 const appProtocol = 1
 
 type state struct {
@@ -72,9 +72,9 @@ type state struct {
 	Err   string `json:"ошибка,omitempty"`
 	Wait  int    `json:"ждут"`
 	Addr  string `json:"адрес,omitempty"`
-	// Agent — версия жителя машины: приложение показывает её в меню и в
+	// Agent — версия агента: приложение показывает её в меню и в
 	// окне настроек рядом со своей
-	Agent string `json:"житель,omitempty"`
+	Agent string `json:"агент,omitempty"`
 }
 
 type shown struct {
@@ -102,7 +102,7 @@ func (d *Desk) Start() {
 	go d.watchApp()
 }
 
-// AppVersion — версия приложения у часов, назвавшего себя; пусто — его нет.
+// AppVersion — версия приложения, назвавшего себя; пусто — его нет.
 func (d *Desk) AppVersion() string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -279,7 +279,7 @@ func (d *Desk) sendJournal(after int64, limit int) {
 	_ = d.write(reply)
 }
 
-// AgentVersion — версия жителя машины для меню и окна настроек.
+// AgentVersion — версия агента для меню и окна настроек.
 func (d *Desk) AgentVersion(v string) {
 	d.mu.Lock()
 	d.state.Agent = v
@@ -343,7 +343,7 @@ func (d *Desk) sayOnce(err error) {
 	d.told = true
 	d.mu.Unlock()
 	if first {
-		log.Printf("значок у часов: %v — уведомления показываю системой, значка не будет", err)
+		log.Printf("приложение: %v — уведомления показываю системой, значка не будет", err)
 	}
 }
 
@@ -371,7 +371,7 @@ func (d *Desk) runHelper() error {
 	d.cmd, d.pipe, d.in, d.helper, d.told = cmd, stdin, bufio.NewWriter(stdin), true, false
 	st := d.state
 	d.mu.Unlock()
-	log.Printf("значок у часов: помощник запущен (%s)", path)
+	log.Printf("приложение запущено (%s)", path)
 	d.mu.Lock()
 	_ = d.write(st)
 	d.mu.Unlock()
@@ -424,9 +424,9 @@ func (d *Desk) fromHelper(line []byte) {
 		d.mu.Lock()
 		d.version = msg.Ver
 		d.mu.Unlock()
-		log.Printf("приложение у часов %s на связи (протокол %d)", msg.Ver, msg.Proto)
+		log.Printf("приложение %s на связи (протокол %d)", msg.Ver, msg.Proto)
 		if msg.Proto > appProtocol {
-			log.Printf("приложение у часов говорит протоколом %d, житель знает %d — новое он пропустит; обновите жителя машины",
+			log.Printf("приложение говорит протоколом %d, агент знает %d — новое он пропустит; обновите агента",
 				msg.Proto, appProtocol)
 		}
 	case "показал":

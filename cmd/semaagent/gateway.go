@@ -15,7 +15,7 @@ import (
 
 // startGateway — край в интернете. Возвращается сразу: принимать
 // звонки Сёмы и запросы браузеров он будет в своих горутинах, как и провод
-// у жителя машины.
+// у агента.
 func startGateway(ctx context.Context, f *agentFlags, conn *semalink.Conn, home string) {
 	cfg := gate.Defaults()
 	cfg.PublicEndpoint = *f.gateSema

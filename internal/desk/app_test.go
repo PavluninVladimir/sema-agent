@@ -50,17 +50,17 @@ func makeZip(t *testing.T, entries ...zipEntry) []byte {
 	return buf.Bytes()
 }
 
-// appZip — архив выпуска, как его собирает sema-mac: каталог бандла
+// appZip — архив выпуска, как его собирает sema-desk: каталог бандла
 // первым уровнем, исполняемый бинарник.
 func appZip(t *testing.T, version string) []byte {
 	return makeZip(t,
-		zipEntry{name: "SemaMac.app/", mode: os.ModeDir | 0o755},
-		zipEntry{name: "SemaMac.app/Contents/Info.plist", body: "<plist>" + version + "</plist>", mode: 0o644},
-		zipEntry{name: "SemaMac.app/Contents/MacOS/semadesk", body: "#!/bin/sh\necho " + version + "\n", mode: 0o755},
+		zipEntry{name: "SemaDesk.app/", mode: os.ModeDir | 0o755},
+		zipEntry{name: "SemaDesk.app/Contents/Info.plist", body: "<plist>" + version + "</plist>", mode: 0o644},
+		zipEntry{name: "SemaDesk.app/Contents/MacOS/SemaDesk", body: "#!/bin/sh\necho " + version + "\n", mode: 0o755},
 	)
 }
 
-// fakeReleases — GitHub с одним последним выпуском sema-mac.
+// fakeReleases — GitHub с одним последним выпуском sema-desk.
 type fakeReleases struct {
 	mu      sync.Mutex
 	version string
@@ -87,7 +87,7 @@ func (f *fakeReleases) serve(t *testing.T) (*httptest.Server, *update.Client) {
 			return
 		}
 		switch r.URL.Path {
-		case "/repos/o/sema-mac/releases/latest":
+		case "/repos/o/sema-desk/releases/latest":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"tag_name": f.version, "html_url": srv.URL + "/page",
 				"assets": []map[string]string{
@@ -110,12 +110,12 @@ func (f *fakeReleases) serve(t *testing.T) (*httptest.Server, *update.Client) {
 	}))
 	t.Cleanup(srv.Close)
 	host, _ := url.Parse(srv.URL)
-	return srv, &update.Client{Repo: "o/sema-mac", API: srv.URL,
+	return srv, &update.Client{Repo: "o/sema-desk", API: srv.URL,
 		Allowed: func(u *url.URL) bool { return u.Host == host.Host }}
 }
 
 func testApps(t *testing.T, c *update.Client) *apps {
-	t.Setenv("SEMA_MAC_APP", "")
+	t.Setenv("SEMA_DESK_APP", "")
 	return &apps{home: t.TempDir(), client: c}
 }
 
@@ -133,7 +133,7 @@ func TestAppInstallsAndUpdatesItself(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bin != filepath.Join(a.home, "tools", "SemaMac.app", "Contents", "MacOS", "semadesk") {
+	if bin != filepath.Join(a.home, "tools", "SemaDesk.app", "Contents", "MacOS", "SemaDesk") {
 		t.Fatalf("бинарник не там: %s", bin)
 	}
 	st, err := os.Stat(bin)
@@ -163,7 +163,7 @@ func TestAppInstallsAndUpdatesItself(t *testing.T) {
 	}
 	left, _ := os.ReadDir(filepath.Join(a.home, "tools"))
 	for _, e := range left {
-		if e.Name() != "SemaMac.app" && e.Name() != "sema-mac.version" {
+		if e.Name() != "SemaDesk.app" && e.Name() != "sema-desk.version" {
 			t.Errorf("рядом осталось %s", e.Name())
 		}
 	}
@@ -226,19 +226,19 @@ func TestAppOfflineDoesNotHammerGitHub(t *testing.T) {
 	}
 }
 
-// Сборка для разработки берётся из SEMA_MAC_APP, и в сеть житель не идёт.
+// Сборка для разработки берётся из SEMA_DESK_APP, и в сеть агент не идёт.
 func TestAppFromDevPath(t *testing.T) {
 	rel := &fakeReleases{fail: true}
 	_, client := rel.serve(t)
 	a := &apps{home: t.TempDir(), client: client}
-	dev := filepath.Join(t.TempDir(), "SemaMac.app")
+	dev := filepath.Join(t.TempDir(), "SemaDesk.app")
 	if err := os.MkdirAll(filepath.Dir(appBinary(dev)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(appBinary(dev), []byte("x"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("SEMA_MAC_APP", dev)
+	t.Setenv("SEMA_DESK_APP", dev)
 	bin, err := a.Binary(context.Background())
 	if err != nil || bin != appBinary(dev) {
 		t.Fatalf("%s %v", bin, err)
@@ -251,27 +251,38 @@ func TestAppFromDevPath(t *testing.T) {
 	}
 }
 
-// Бандл, собранный на месте до выноса приложения, убирается после первой
-// установки: два «Сёмы» в настройках уведомлений ни к чему.
+// Прежние бандлы — собранный на месте и выпуск под именем SemaMac.app —
+// убираются после первой установки Sema Desk: два «Сёмы» в настройках
+// уведомлений ни к чему.
 func TestAppDropsLegacyBuild(t *testing.T) {
 	rel := &fakeReleases{}
 	rel.set("1.0.1", appZip(t, "1.0.1"))
 	_, client := rel.serve(t)
 	a := testApps(t, client)
-	legacy := filepath.Join(a.tools(), legacyApp)
-	if err := os.MkdirAll(filepath.Join(legacy, "Contents"), 0o755); err != nil {
-		t.Fatal(err)
+	var leftovers []string
+	for _, name := range legacyApps {
+		legacy := filepath.Join(a.tools(), name)
+		if err := os.MkdirAll(filepath.Join(legacy, "Contents"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		leftovers = append(leftovers, legacy)
 	}
-	if err := os.WriteFile(filepath.Join(a.tools(), "desk.swift"), []byte("//"), 0o644); err != nil {
-		t.Fatal(err)
+	for _, name := range legacyFiles {
+		if err := os.WriteFile(filepath.Join(a.tools(), name), []byte("1.0.0\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		leftovers = append(leftovers, filepath.Join(a.tools(), name))
 	}
 	if _, err := a.Binary(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{legacy, filepath.Join(a.tools(), "desk.swift")} {
+	for _, p := range leftovers {
 		if _, err := os.Stat(p); err == nil {
 			t.Errorf("осталось %s", filepath.Base(p))
 		}
+	}
+	if a.installed() != "1.0.1" {
+		t.Fatalf("поставлено %q", a.installed())
 	}
 }
 
@@ -280,24 +291,24 @@ func TestAppDropsLegacyBuild(t *testing.T) {
 func TestUnpackAppRefusesHostileArchives(t *testing.T) {
 	cases := map[string][]zipEntry{
 		"путь наружу": {
-			{name: "SemaMac.app/", mode: os.ModeDir | 0o755},
+			{name: "SemaDesk.app/", mode: os.ModeDir | 0o755},
 			{name: "../evil", body: "x", mode: 0o644},
 		},
 		"наружу через бандл": {
-			{name: "SemaMac.app/../../evil", body: "x", mode: 0o644},
+			{name: "SemaDesk.app/../../evil", body: "x", mode: 0o644},
 		},
 		"абсолютный путь": {
 			{name: "/tmp/evil", body: "x", mode: 0o644},
 		},
 		"ссылка": {
-			{name: "SemaMac.app/", mode: os.ModeDir | 0o755},
-			{name: "SemaMac.app/Contents", body: "/etc", mode: os.ModeSymlink | 0o777},
+			{name: "SemaDesk.app/", mode: os.ModeDir | 0o755},
+			{name: "SemaDesk.app/Contents", body: "/etc", mode: os.ModeSymlink | 0o777},
 		},
 		"не бандл": {
 			{name: "readme.txt", body: "x", mode: 0o644},
 		},
 		"два бандла": {
-			{name: "SemaMac.app/x", body: "x", mode: 0o644},
+			{name: "SemaDesk.app/x", body: "x", mode: 0o644},
 			{name: "Other.app/x", body: "x", mode: 0o644},
 		},
 		"пустой": {},
@@ -309,7 +320,7 @@ func TestUnpackAppRefusesHostileArchives(t *testing.T) {
 			if err := os.WriteFile(archive, makeZip(t, entries...), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			dst := filepath.Join(dir, "out", "SemaMac.app")
+			dst := filepath.Join(dir, "out", "SemaDesk.app")
 			if err := unpackApp(archive, dst); err == nil {
 				t.Fatal("архив принят")
 			}
@@ -325,11 +336,11 @@ func TestUnpackAppDropsSetuid(t *testing.T) {
 	dir := t.TempDir()
 	archive := filepath.Join(dir, "a.zip")
 	if err := os.WriteFile(archive, makeZip(t,
-		zipEntry{name: "SemaMac.app/Contents/MacOS/semadesk", body: "x", mode: os.ModeSetuid | 0o4755},
+		zipEntry{name: "SemaDesk.app/Contents/MacOS/SemaDesk", body: "x", mode: os.ModeSetuid | 0o4755},
 	), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	dst := filepath.Join(dir, "SemaMac.app")
+	dst := filepath.Join(dir, "SemaDesk.app")
 	if err := unpackApp(archive, dst); err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +353,7 @@ func TestUnpackAppDropsSetuid(t *testing.T) {
 	}
 }
 
-// Приложение называет себя первой строкой — житель запоминает версию.
+// Приложение называет себя первой строкой — агент запоминает версию.
 func TestHelperHelloRemembersVersion(t *testing.T) {
 	d := New(t.TempDir(), nil, nil)
 	d.fromHelper([]byte(`{"вид":"привет","версия":"1.0.4","протокол":1}`))
@@ -351,12 +362,12 @@ func TestHelperHelloRemembersVersion(t *testing.T) {
 	}
 }
 
-// Настоящий архив sema-mac (SEMA_MAC_ZIP=…/dist/sema-mac.zip): подпись
+// Настоящий архив sema-desk (SEMA_DESK_ZIP=…/dist/sema-desk.zip): подпись
 // переживает распаковку, иначе на arm64 приложение не запустится.
 func TestAppRealArchiveKeepsSignature(t *testing.T) {
-	zipPath := os.Getenv("SEMA_MAC_ZIP")
+	zipPath := os.Getenv("SEMA_DESK_ZIP")
 	if zipPath == "" {
-		t.Skip("SEMA_MAC_ZIP не задан")
+		t.Skip("SEMA_DESK_ZIP не задан")
 	}
 	archive, err := os.ReadFile(zipPath)
 	if err != nil {
@@ -372,7 +383,7 @@ func TestAppRealArchiveKeepsSignature(t *testing.T) {
 	}
 }
 
-// Версия жителя уходит приложению в строке состояния: её показывают меню
+// Версия агента уходит приложению в строке состояния: её показывают меню
 // и окно настроек.
 func TestStateCarriesAgentVersion(t *testing.T) {
 	d := New(t.TempDir(), nil, nil)
@@ -381,7 +392,7 @@ func TestStateCarriesAgentVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), `"житель":"1.0.3"`) || !strings.Contains(string(raw), `"вид":"состояние"`) {
+	if !strings.Contains(string(raw), `"агент":"1.0.3"`) || !strings.Contains(string(raw), `"вид":"состояние"`) {
 		t.Fatalf("строка состояния: %s", raw)
 	}
 }

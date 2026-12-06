@@ -71,7 +71,7 @@ func (s *server) attachKnowledge(c *lsp.Card, path, client string) {
 		return // карточку спросила сама Сёма или она пуста: приложение не к чему
 	}
 	if s.sema == nil {
-		c.Text = strings.TrimRight(c.Text, "\n") + "\n\n" + knowledgeTitle + ": память недоступна — житель машины запущен без связи с Сёмой.\n"
+		c.Text = strings.TrimRight(c.Text, "\n") + "\n\n" + knowledgeTitle + ": память недоступна — агент запущен без связи с Сёмой.\n"
 		return
 	}
 	repo, places := cardPlaces(path, c.Symbols)

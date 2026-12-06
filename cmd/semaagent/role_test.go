@@ -7,12 +7,12 @@ import (
 )
 
 // TestGatewayDeniedCodeReading — spec: «Шлюзу не дают чтение
-// кода»: способности жителя машины (код, память) роли шлюза не
+// кода»: способности агента (код, память) роли шлюза не
 // перепадают, даже если бинарник умеет их объявить.
 func TestGatewayDeniedCodeReading(t *testing.T) {
 	allowed, denied := allowedForRole(RoleGateway, []string{"код", "память", "уведомления"})
 	if len(allowed) != 0 {
-		t.Fatalf("шлюзу не должно достаться ни одной способности жителя, получил %v", allowed)
+		t.Fatalf("шлюзу не должно достаться ни одной способности агента, получил %v", allowed)
 	}
 	for _, name := range []string{"код", "память", "уведомления"} {
 		if denied[name] == "" {
@@ -21,14 +21,14 @@ func TestGatewayDeniedCodeReading(t *testing.T) {
 	}
 }
 
-// TestResidentDeniedGatewayCapability — spec: «Жителю машины не дают
+// TestResidentDeniedGatewayCapability — spec: «Агенту не дают
 // шлюзовую»: множества способностей ролей не пересекаются. Как
 // только у шлюза появится своя способность (agent-gateway), этот
-// тест поймает случайное совпадение с ролью жителя.
+// тест поймает случайное совпадение с ролью агента.
 func TestResidentDeniedGatewayCapability(t *testing.T) {
 	for name := range roleCapabilities[RoleGateway] {
 		if roleCapabilities[RoleResident][name] {
-			t.Fatalf("способность %q одновременно у жителя машины и у шлюза — роли обязаны не пересекаться", name)
+			t.Fatalf("способность %q одновременно у агента и у шлюза — роли обязаны не пересекаться", name)
 		}
 	}
 }
@@ -79,8 +79,12 @@ func TestUnknownRoleGetsNothing(t *testing.T) {
 }
 
 func TestParseRole(t *testing.T) {
-	if r, ok := ParseRole("житель"); !ok || r != RoleResident {
-		t.Fatalf("житель не разобрался: %v %v", r, ok)
+	// «агент» — слово для человека во флаге -role, «житель» — значение
+	// роли на проводе и в базе Сёмы; оба значат одно
+	for _, word := range []string{"агент", "житель"} {
+		if r, ok := ParseRole(word); !ok || r != RoleResident {
+			t.Fatalf("%s не разобрался: %v %v", word, r, ok)
+		}
 	}
 	if r, ok := ParseRole("  шлюз \n"); !ok || r != RoleGateway {
 		t.Fatalf("шлюз (с пробелами) не разобрался: %v %v", r, ok)
@@ -130,7 +134,7 @@ func TestNotificationsOnlyWhereShowable(t *testing.T) {
 }
 
 // TestOldIdentityIsResident — design.md, Migration Plan п.1: агент,
-// заведённый до появления ролей, получает роль жителя машины без
+// заведённый до появления ролей, получает роль агента без
 // переподключения. Он ею и был, и терять из-за молчащего поля способности
 // он не должен.
 func TestOldIdentityIsResident(t *testing.T) {
@@ -152,7 +156,7 @@ func TestOldIdentityIsResident(t *testing.T) {
 }
 
 // TestBrokenRoleInIdentityNotGuessed — чужое или испорченное
-// удостоверение не должно доставаться жителю машины по доброте: роль
+// удостоверение не должно доставаться агенту по доброте: роль
 // возвращается как есть, и способностей по ней не выдаётся ни одной.
 func TestBrokenRoleInIdentityNotGuessed(t *testing.T) {
 	role := roleFromIdentity("гость", true)

@@ -1,9 +1,9 @@
 package desk
 
-// Журнал жителя для окна приложения у часов: строки agent.log, разложенные
-// по разделам и уровням. Раскладывает житель — он знает свои сообщения и
+// Журнал агента для окна приложения: строки agent.log, разложенные
+// по разделам и уровням. Раскладывает агент — он знает свои сообщения и
 // меняет их вместе с этой таблицей; приложение только рисует и фильтрует.
-// Отдельного файла журнала нет: под launchd всё, что житель пишет в
+// Отдельного файла журнала нет: под launchd всё, что агент пишет в
 // журнал, и так лежит в agent.log, а второй файл разошёлся бы с первым.
 
 import (
@@ -21,6 +21,47 @@ type Entry struct {
 	Section string `json:"раздел"`
 	Level   string `json:"уровень"`
 	Text    string `json:"текст"`
+	// Fix — где это чинится, если чинится настройкой: в окне у записи
+	// кнопка, которая открывает нужный экран
+	Fix *Fix `json:"настроить,omitempty"`
+}
+
+// Fix — кнопка «настроить» у записи: подпись и экран Сёмы (адрес, как в
+// #screen=…) или «macos:…» — системные настройки, их открывает само
+// приложение.
+type Fix struct {
+	Label  string `json:"подпись"`
+	Screen string `json:"экран"`
+}
+
+// Экраны, где чинится то, о чём пишет журнал.
+const (
+	ScreenMemoryAreas  = "memory~areas"
+	ScreenAgents       = "settings:agents"
+	ScreenMacNotifying = "macos:notifications"
+)
+
+var capDenied = regexp.MustCompile(`агенту «([^»]+)» не разрешена`)
+
+// FixFor — где чинится то, о чём строка: области памяти выдаются на
+// «Памяти», способности — на экране агента, уведомления macOS — в
+// системных настройках. Строке, которую настройкой не исправить (обрыв
+// связи, нет сети), кнопки нет.
+func FixFor(text string) *Fix {
+	low := strings.ToLower(text)
+	switch {
+	case strings.Contains(low, "области памяти не выданы"),
+		strings.Contains(low, "область памяти") && strings.Contains(low, "не выдана"):
+		return &Fix{Label: "Выдать области памяти", Screen: ScreenMemoryAreas}
+	case capDenied.MatchString(text):
+		name := capDenied.FindStringSubmatch(text)[1]
+		return &Fix{Label: "Разрешить способность", Screen: ScreenAgents + "@" + name + "~caps"}
+	case strings.Contains(low, "агенту доступна только память"):
+		return &Fix{Label: "Способности агента", Screen: ScreenAgents}
+	case strings.Contains(low, "notifications are not allowed"):
+		return &Fix{Label: "Разрешить уведомления", Screen: ScreenMacNotifying}
+	}
+	return nil
 }
 
 // Разделы и уровни — ровно те слова, что видит человек в окне.
@@ -42,19 +83,33 @@ const (
 	journalMaxText    = 2000
 )
 
-// sectionRules — раздел по началу строки (без регистра). Порядок важен:
-// «приложение у часов: поставлено» — это обновление, остальное про
-// приложение — уведомления.
+// sectionRules — раздел по началу строки (без регистра). Строки про
+// приложение разбирает appSection: установка и смена версии — обновления,
+// остальное — уведомления. «Приложение у часов» и «значок у часов» — как
+// это называлось до 6 декабря 2026: старые строки журнала остаются в файле.
 var sectionRules = []struct {
 	section  string
 	prefixes []string
 }{
-	{SectionUpdate, []string{"обновление", "приложение у часов: поставлено", "приложение у часов говорит протоколом"}},
+	{SectionUpdate, []string{"обновление"}},
 	{SectionLink, []string{"связь с сёмой", "местная дверь", "демон ", "удостоверение", "способность", "роль ", "сёма закрепил роль", "сёма-агент слушает"}},
 	{SectionMemory, []string{"заметка от", "память:", "принципы из"}},
 	{SectionCode, []string{"языковой сервер"}},
-	{SectionNotify, []string{"уведомления:", "значок", "приложение у часов", "рабочего стола"}},
+	{SectionNotify, []string{"уведомления:", "значок", "рабочего стола"}},
 	{SectionGate, []string{"шлюз:"}},
+}
+
+// appSection — раздел строки про приложение; не про приложение — «прочее».
+func appSection(low string) string {
+	if !strings.HasPrefix(low, "приложение") {
+		return SectionOther
+	}
+	for _, m := range []string{"поставлено", "→", "говорит протоколом"} {
+		if strings.Contains(low, m) {
+			return SectionUpdate
+		}
+	}
+	return SectionNotify
 }
 
 // errorMarks — строка про то, что не сделано. warnMarks — про то, что
@@ -70,8 +125,11 @@ var (
 // Classify — раздел и уровень строки журнала (без даты и времени).
 func Classify(text string) (section, level string) {
 	low := strings.ToLower(strings.TrimSpace(text))
-	section = SectionOther
+	section = appSection(low)
 	for _, r := range sectionRules {
+		if section != SectionOther {
+			break
+		}
 		for _, p := range r.prefixes {
 			if strings.HasPrefix(low, p) {
 				section = r.section
@@ -122,13 +180,13 @@ func ParseJournal(r io.Reader) []Entry {
 				continue
 			}
 			sec, lvl := Classify(line)
-			out = append(out, Entry{Section: sec, Level: lvl, Text: clip(line, journalMaxText)})
+			out = append(out, Entry{Section: sec, Level: lvl, Text: clip(line, journalMaxText), Fix: FixFor(line)})
 			continue
 		}
 		text := m[5]
 		sec, lvl := Classify(text)
 		out = append(out, Entry{At: m[1] + "-" + m[2] + "-" + m[3] + " " + m[4], Section: sec, Level: lvl,
-			Text: clip(text, journalMaxText)})
+			Text: clip(text, journalMaxText), Fix: FixFor(text)})
 	}
 	return out
 }

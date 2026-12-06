@@ -67,7 +67,7 @@ func TestAgentKnowsServiceFileFlags(t *testing.T) {
 
 // TestEveryServiceHoldsLink — демон это тот, кто держит провод к Сёме
 // (-link): без него не открывается и местная дверь, а значит ни хуки, ни
-// агенты разработки до жителя машины не доберутся.
+// агенты разработки до агента не доберутся.
 func TestEveryServiceHoldsLink(t *testing.T) {
 	for fileName, re := range serviceFiles {
 		if !contains(flagsFromServiceFile(t, fileName, re), "link") {
