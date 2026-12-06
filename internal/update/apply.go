@@ -16,6 +16,11 @@ import (
 
 // Installer — один проход установки. Поля, кроме Home, Binary и Client,
 // подменяют тесты; пустые получают рабочие значения.
+// InstallLimit — сколько самое большее идёт одна установка: загрузка на
+// медленной сети плюс проверка и перезапуск. Окно приложения ждёт итога
+// столько же.
+const InstallLimit = 40 * time.Minute
+
 type Installer struct {
 	Home   string  // каталог состояния агента: там running.json и итог
 	Binary string  // заменяемый бинарник (обычно свой же путь)
@@ -128,7 +133,13 @@ func (in *Installer) run(ctx context.Context) Result {
 	if asset == "" {
 		asset = AssetName()
 	}
-	fresh, err := c.Fetch(ctx, rel, asset, filepath.Dir(bin))
+	// ход загрузки — в файл: окно приложения показывает «3,1 из 12 МБ», и
+	// на медленной сети видно, что установка идёт, а не висит
+	cc := *c
+	cc.OnProgress = func(done, total int64) {
+		_ = WriteProgress(in.Home, Progress{Version: want, Done: done, Total: total, At: time.Now().UTC()})
+	}
+	fresh, err := cc.Fetch(ctx, rel, asset, filepath.Dir(bin))
 	if err != nil {
 		return fail("%v", err)
 	}

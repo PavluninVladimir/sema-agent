@@ -1,6 +1,7 @@
 package update
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,7 +13,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,6 +30,15 @@ type fakeGitHub struct {
 	binary  []byte
 	sumOf   string
 	binHost string
+	// dropAfter — первая загрузка бинарника обрывается после стольких
+	// байтов; chunk и pause — бинарник идёт кусками с паузами
+	dropAfter int
+	chunk     int
+	pause     time.Duration
+
+	mu     sync.Mutex
+	hits   int
+	ranges []string
 }
 
 func (g *fakeGitHub) serve(t *testing.T) (*httptest.Server, *Client) {
@@ -55,7 +67,33 @@ func (g *fakeGitHub) serve(t *testing.T) (*httptest.Server, *Client) {
 			}
 			fmt.Fprintf(w, "%s  %s\n%s  other\n", s, testAsset, strings.Repeat("0", 64))
 		case "/dl/" + testAsset:
-			_, _ = w.Write(g.binary)
+			g.mu.Lock()
+			g.hits++
+			first := g.hits == 1
+			if rg := r.Header.Get("Range"); rg != "" {
+				g.ranges = append(g.ranges, rg)
+			}
+			g.mu.Unlock()
+			switch {
+			case g.dropAfter > 0 && first:
+				w.Header().Set("Content-Length", strconv.Itoa(len(g.binary)))
+				_, _ = w.Write(g.binary[:g.dropAfter])
+				w.(http.Flusher).Flush()
+				if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+					conn.Close()
+				}
+			case g.chunk > 0:
+				w.Header().Set("Content-Length", strconv.Itoa(len(g.binary)))
+				for i := 0; i < len(g.binary); i += g.chunk {
+					if _, err := w.Write(g.binary[i:min(i+g.chunk, len(g.binary))]); err != nil {
+						return
+					}
+					w.(http.Flusher).Flush()
+					time.Sleep(g.pause)
+				}
+			default:
+				http.ServeContent(w, r, testAsset, time.Time{}, bytes.NewReader(g.binary))
+			}
 		default:
 			http.NotFound(w, r)
 		}
@@ -316,5 +354,56 @@ func TestInstalling(t *testing.T) {
 	unlock()
 	if Installing(home) {
 		t.Fatal("замок отпущен, а признак остался")
+	}
+}
+
+// Обрыв посреди загрузки: продолжаем с того же байта, а не сначала, и
+// окно видит, сколько скачано.
+func TestFetchResumesAfterDrop(t *testing.T) {
+	bin := bytes.Repeat([]byte("семаагент"), 5000)
+	g := &fakeGitHub{tag: "1.0.5", binary: bin, dropAfter: 1000}
+	_, c := g.serve(t)
+	c.retryWait = time.Millisecond
+	var last [2]int64
+	c.OnProgress = func(done, total int64) { last = [2]int64{done, total} }
+	rel, err := c.Latest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := c.Fetch(context.Background(), rel, testAsset, t.TempDir())
+	if err != nil {
+		t.Fatalf("обрыв не докачан: %v", err)
+	}
+	if got, _ := os.ReadFile(path); !bytes.Equal(got, bin) {
+		t.Fatalf("скачано %d байт, не то", len(got))
+	}
+	g.mu.Lock()
+	ranges := g.ranges
+	g.mu.Unlock()
+	if len(ranges) != 1 || ranges[0] != "bytes=1000-" {
+		t.Fatalf("докачка не с места обрыва: %v", ranges)
+	}
+	if n := int64(len(bin)); last != [2]int64{n, n} {
+		t.Fatalf("последний ход загрузки: %v", last)
+	}
+}
+
+// Медленная загрузка идёт до конца, тишина дольше терпения — ошибка.
+func TestFetchStallIsAnErrorSlowIsNot(t *testing.T) {
+	bin := bytes.Repeat([]byte("x"), 4000)
+	slow := &fakeGitHub{tag: "1.0.5", binary: bin, chunk: 500, pause: 50 * time.Millisecond}
+	_, c := slow.serve(t)
+	c.Stall, c.Tries = 300*time.Millisecond, 1
+	rel, _ := c.Latest(context.Background())
+	if _, err := c.Fetch(context.Background(), rel, testAsset, t.TempDir()); err != nil {
+		t.Fatalf("медленную загрузку оборвали: %v", err)
+	}
+
+	silent := &fakeGitHub{tag: "1.0.5", binary: bin, chunk: 2000, pause: 600 * time.Millisecond}
+	_, c = silent.serve(t)
+	c.Stall, c.Tries = 200*time.Millisecond, 1
+	rel, _ = c.Latest(context.Background())
+	if _, err := c.Fetch(context.Background(), rel, testAsset, t.TempDir()); err == nil || !strings.Contains(err.Error(), "молчит") {
+		t.Fatalf("тишина не оборвала загрузку: %v", err)
 	}
 }

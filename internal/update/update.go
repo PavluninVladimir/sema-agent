@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -25,6 +26,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -100,6 +102,16 @@ type Client struct {
 	// только GitHub: адреса загрузки называет ответ API, и чужой адрес в
 	// нём не должен увести агента качать бинарник откуда-то ещё
 	Allowed func(*url.URL) bool
+	// OnProgress — сколько скачано из скольких (total < 0 — неизвестно);
+	// зовётся не чаще раза в полсекунды и в конце
+	OnProgress func(done, total int64)
+	// Stall — сколько терпеть тишину: медленная сеть — не беда, беда —
+	// когда байты не приходят вовсе. 0 — минута
+	Stall time.Duration
+	// Tries — сколько раз докачивать бинарник с места обрыва; 0 — пять
+	Tries int
+	// retryWait — шаг паузы перед докачкой (2 с, 4 с, …); 0 — 2 с
+	retryWait time.Duration
 }
 
 // GitHubOnly — https на github.com, api.github.com и *.githubusercontent.com.
@@ -129,7 +141,17 @@ func (c *Client) allowed(u *url.URL) bool {
 func (c *Client) client() *http.Client {
 	base := c.HTTP
 	if base == nil {
-		base = &http.Client{Timeout: 2 * time.Minute}
+		// без срока на весь запрос: 6 декабря 2026 бинарник в 12 МБ шёл
+		// на маке со скоростью 34 КБ/с, и две минуты на всё обрывали
+		// установку, которая шла. Тишину ловит stallBody, ожидание
+		// заголовков — транспорт
+		base = &http.Client{Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			TLSHandshakeTimeout:   30 * time.Second,
+			ResponseHeaderTimeout: time.Minute,
+			ForceAttemptHTTP2:     true,
+		}}
 	}
 	cp := *base
 	// переадресация GitHub на хранилище файлов — нормальный путь, но
@@ -147,38 +169,116 @@ func (c *Client) client() *http.Client {
 }
 
 func (c *Client) get(ctx context.Context, raw string, limit int64, accept string) (io.ReadCloser, error) {
+	body, _, _, err := c.open(ctx, raw, limit, accept, 0)
+	return body, err
+}
+
+func (c *Client) stall() time.Duration {
+	if c.Stall > 0 {
+		return c.Stall
+	}
+	return time.Minute
+}
+
+// open — запрос, по желанию с места from (Range). Возвращает тело, с какого
+// байта оно идёт (0 — сервер отдал целиком, даже если просили с середины)
+// и полный размер (-1 — неизвестен).
+func (c *Client) open(ctx context.Context, raw string, limit int64, accept string, from int64) (io.ReadCloser, int64, int64, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, err
+		return nil, 0, 0, err
 	}
 	if !c.allowed(u) {
-		return nil, fmt.Errorf("адрес %s — не GitHub", u.Host)
+		return nil, 0, 0, noRetry{fmt.Sprintf("адрес %s — не GitHub", u.Host)}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	rctx, cancel := context.WithCancel(ctx)
+	req, err := http.NewRequestWithContext(rctx, http.MethodGet, raw, nil)
 	if err != nil {
-		return nil, err
+		cancel()
+		return nil, 0, 0, err
 	}
 	if accept != "" {
 		req.Header.Set("Accept", accept)
 	}
+	if from > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", from))
+	}
 	// имени машины и номера в запросе нет: GitHub видит обычный запрос
 	req.Header.Set("User-Agent", "semaagent")
+	sb := &stallBody{stall: c.stall(), cancel: cancel}
+	sb.timer = time.AfterFunc(sb.stall, sb.fire)
 	resp, err := c.client().Do(req)
 	if err != nil {
-		return nil, err
+		sb.stop()
+		if sb.fired.Load() && ctx.Err() == nil {
+			return nil, 0, 0, fmt.Errorf("%s молчит дольше %s", u.Host, sb.stall)
+		}
+		return nil, 0, 0, err
 	}
-	if resp.StatusCode != http.StatusOK {
+	start, total := int64(0), resp.ContentLength
+	switch {
+	case resp.StatusCode == http.StatusOK:
+	case resp.StatusCode == http.StatusPartialContent && from > 0:
+		// Content-Range: bytes 100-999/1000
+		cr := resp.Header.Get("Content-Range")
+		var a, b, t int64
+		if n, _ := fmt.Sscanf(cr, "bytes %d-%d/%d", &a, &b, &t); n != 3 || a != from {
+			resp.Body.Close()
+			sb.stop()
+			return nil, 0, 0, fmt.Errorf("%s ответил на докачку непонятно: %q", u.Host, cr)
+		}
+		start, total = from, t
+	default:
 		resp.Body.Close()
-		return nil, fmt.Errorf("%s ответил %s", u.Host, resp.Status)
+		sb.stop()
+		return nil, 0, 0, noRetry{fmt.Sprintf("%s ответил %s", u.Host, resp.Status)}
 	}
-	if resp.ContentLength > limit {
+	if total > limit {
 		resp.Body.Close()
-		return nil, fmt.Errorf("ответ больше предела: %d байт", resp.ContentLength)
+		sb.stop()
+		return nil, 0, 0, fmt.Errorf("ответ больше предела: %d байт", total)
 	}
-	return struct {
-		io.Reader
-		io.Closer
-	}{io.LimitReader(resp.Body, limit+1), resp.Body}, nil
+	sb.timer.Reset(sb.stall)
+	sb.r, sb.c, sb.host = io.LimitReader(resp.Body, limit+1-start), resp.Body, u.Host
+	return sb, start, total, nil
+}
+
+// noRetry — отказ, который повтор не исправит, в отличие от обрыва связи:
+// сервер ответил не тем или адрес не GitHub.
+type noRetry struct{ text string }
+
+func (e noRetry) Error() string { return e.text }
+
+// stallBody — тело ответа, которое обрывается, когда байты не приходят
+// дольше stall. Медленно — терпим сколько угодно, тишину — нет.
+type stallBody struct {
+	r      io.Reader
+	c      io.Closer
+	host   string
+	stall  time.Duration
+	timer  *time.Timer
+	cancel context.CancelFunc
+	fired  atomic.Bool
+}
+
+func (s *stallBody) fire() { s.fired.Store(true); s.cancel() }
+
+func (s *stallBody) stop() { s.timer.Stop(); s.cancel() }
+
+func (s *stallBody) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if n > 0 {
+		s.timer.Reset(s.stall)
+	}
+	if err != nil && err != io.EOF && s.fired.Load() {
+		err = fmt.Errorf("%s молчит дольше %s", s.host, s.stall)
+	}
+	return n, err
+}
+
+func (s *stallBody) Close() error {
+	s.stop()
+	return s.c.Close()
 }
 
 // Latest — последний опубликованный выпуск репозитория.
@@ -261,11 +361,6 @@ func (c *Client) Fetch(ctx context.Context, rel Release, asset, dir string) (str
 	if !ok {
 		return "", fmt.Errorf("в %s нет строки для %s", SumsName, asset)
 	}
-	body, err = c.get(ctx, binURL, maxBinary, "application/octet-stream")
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", asset, err)
-	}
-	defer body.Close()
 	tmp, err := os.CreateTemp(dir, ".semaagent-new-*")
 	if err != nil {
 		return "", err
@@ -276,8 +371,7 @@ func (c *Client) Fetch(ctx context.Context, rel Release, asset, dir string) (str
 			_ = os.Remove(tmp.Name())
 		}
 	}()
-	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, h), body)
+	n, err := c.download(ctx, binURL, tmp)
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
@@ -287,7 +381,11 @@ func (c *Client) Fetch(ctx context.Context, rel Release, asset, dir string) (str
 	if n > maxBinary {
 		return "", fmt.Errorf("%s больше %d МБ", asset, maxBinary>>20)
 	}
-	if got := hex.EncodeToString(h.Sum(nil)); got != want {
+	got, err := fileSum(tmp.Name())
+	if err != nil {
+		return "", err
+	}
+	if got != want {
 		return "", fmt.Errorf("сумма не сошлась: %s по %s, а у скачанного %s", want[:12], SumsName, got[:12])
 	}
 	if err := os.Chmod(tmp.Name(), 0o755); err != nil {
@@ -295,6 +393,126 @@ func (c *Client) Fetch(ctx context.Context, rel Release, asset, dir string) (str
 	}
 	keep = true
 	return tmp.Name(), nil
+}
+
+// download — бинарник в файл с докачкой: обрыв посреди загрузки не
+// начинает её заново, а продолжает с того же байта (до Tries раз).
+// Сервер, не умеющий Range, отдаёт целиком — тогда файл начинается снова.
+func (c *Client) download(ctx context.Context, raw string, f *os.File) (int64, error) {
+	tries := c.Tries
+	if tries <= 0 {
+		tries = 5
+	}
+	step := c.retryWait
+	if step <= 0 {
+		step = 2 * time.Second
+	}
+	var done, total int64 = 0, -1
+	var last time.Time
+	tell := func(force bool) {
+		if c.OnProgress != nil && (force || time.Since(last) >= 500*time.Millisecond) {
+			last = time.Now()
+			c.OnProgress(done, total)
+		}
+	}
+	var err error
+	for try := 0; try < tries; try++ {
+		if try > 0 {
+			select {
+			case <-ctx.Done():
+				return done, err
+			case <-time.After(time.Duration(try) * step):
+			}
+		}
+		var body io.ReadCloser
+		var start, size int64
+		body, start, size, err = c.open(ctx, raw, maxBinary, "application/octet-stream", done)
+		if err != nil {
+			var stop noRetry
+			if ctx.Err() != nil || errors.As(err, &stop) {
+				return done, err
+			}
+			continue
+		}
+		if start != done { // докачку сервер не понял — сначала
+			if err = f.Truncate(0); err == nil {
+				_, err = f.Seek(0, io.SeekStart)
+			}
+			if err != nil {
+				body.Close()
+				return 0, err
+			}
+			done = 0
+		}
+		if size >= 0 {
+			total = size
+		}
+		buf := make([]byte, 64<<10)
+		for {
+			var m int
+			m, err = body.Read(buf)
+			if m > 0 {
+				if _, werr := f.Write(buf[:m]); werr != nil {
+					body.Close()
+					return done, werr
+				}
+				done += int64(m)
+				tell(false)
+			}
+			if err != nil {
+				break
+			}
+		}
+		body.Close()
+		if err == io.EOF {
+			tell(true)
+			return done, nil
+		}
+		if ctx.Err() != nil {
+			return done, err
+		}
+	}
+	return done, err
+}
+
+func fileSum(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// Progress — ход загрузки выпуска: установщик пишет его в
+// <дом>/update/progress.json, окно приложения показывает «3,1 из 12 МБ».
+type Progress struct {
+	Version string    `json:"version"`
+	Done    int64     `json:"done"`
+	Total   int64     `json:"total"`
+	At      time.Time `json:"at"`
+}
+
+func progressPath(home string) string { return filepath.Join(Dir(home), "progress.json") }
+
+// WriteProgress — записать ход загрузки.
+func WriteProgress(home string, p Progress) error {
+	b, _ := json.Marshal(p)
+	return writeAtomic(progressPath(home), b, 0o644)
+}
+
+// ReadProgress — ход последней загрузки, если она была.
+func ReadProgress(home string) (Progress, bool) {
+	var p Progress
+	b, err := os.ReadFile(progressPath(home))
+	if err != nil || json.Unmarshal(b, &p) != nil {
+		return Progress{}, false
+	}
+	return p, true
 }
 
 // Каталог состояния обновления: <дом>/update.
