@@ -20,20 +20,26 @@ permissions:
   contents: write
 
 jobs:
-  pkg:
-    runs-on: macos-latest
-    concurrency:
-      group: publish-sema-installer
+  # Решить, собирать ли, — на Linux. Ночью ответ почти всегда «нечего», а
+  # машины macOS у GitHub бывают нарасхват: 7 декабря 2026 за 15 минут ни
+  # одна не взялась за задание, и ночная проверка упала, хотя пакет уже был
+  # с последним Sema Desk. Мак нужен только самой сборке.
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       # номер приходит параметром, а не подстановкой в строку сценария
       WANT: ${{ inputs.version }}
       DESK_REPO: PavluninVladimir/sema-desk
+    outputs:
+      version: ${{ steps.what.outputs.version }}
+      desk: ${{ steps.what.outputs.desk }}
+      build: ${{ steps.what.outputs.build }}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
       - name: Что собирать
+        id: what
         run: |
           VERSION="$WANT"
           if [ -z "$VERSION" ]; then
@@ -41,18 +47,37 @@ jobs:
           fi
           DESK=$(gh release view --repo "$DESK_REPO" --json tagName -q .tagName || true)
           echo "агент $VERSION, Sema Desk ${DESK:-нет выпуска}"
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "DESK=$DESK" >> "$GITHUB_ENV"
+          build=1
           if [ -z "$WANT" ]; then
             have=$(gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --pattern SemaInstaller.txt \
               --output - 2>/dev/null | sed -n 's/^Sema Desk //p' || true)
             if [ "$have" = "${DESK:-нет}" ]; then
               echo "Пакет уже с Sema Desk ${DESK:-нет} — пересобирать нечего."
-              echo "SKIP=1" >> "$GITHUB_ENV"
+              build=0
             fi
           fi
+          {
+            echo "version=$VERSION"
+            echo "desk=$DESK"
+            echo "build=$build"
+          } >> "$GITHUB_OUTPUT"
+
+  pkg:
+    needs: check
+    if: needs.check.outputs.build == '1'
+    runs-on: macos-latest
+    concurrency:
+      group: publish-sema-installer
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      VERSION: ${{ needs.check.outputs.version }}
+      DESK: ${{ needs.check.outputs.desk }}
+      DESK_REPO: PavluninVladimir/sema-desk
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Выпуски агента и приложения
-        if: env.SKIP != '1'
         run: |
           mkdir -p dist desk out
           gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --dir dist \
@@ -64,10 +89,8 @@ jobs:
             echo "$DESK" > desk/sema-desk.version
           fi
       - name: Пакет
-        if: env.SKIP != '1'
         run: sh deploy/pkg/build.sh dist "$VERSION" desk out/SemaInstaller.pkg
       - name: Пакет ставит то, что обещает
-        if: env.SKIP != '1'
         run: |
           pkgutil --expand-full out/SemaInstaller.pkg "$RUNNER_TEMP/x"
           p="$RUNNER_TEMP/x/Payload"
@@ -79,7 +102,6 @@ jobs:
             codesign --verify --strict "$RUNNER_TEMP/h/.sema-agent/tools/SemaDesk.app"
           fi
       - name: В выпуск агента
-        if: env.SKIP != '1'
         run: |
           gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" --clobber \
             out/SemaInstaller.pkg out/SemaInstaller.txt
