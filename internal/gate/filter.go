@@ -189,12 +189,16 @@ func (f *filter) wrap(next http.Handler) http.Handler {
 		f.passed++
 		f.mu.Unlock()
 
-		// исход входа виден только по ответу Сёмы: перебор ловится здесь
+		// исход входа виден только по ответу Сёмы: перебор ловится здесь.
+		// Счёт идёт в ту минуту, когда код известен, — до того, как ответ
+		// уйдёт человеку: иначе следующая попытка, посланная сразу за
+		// отказом, проходила раньше, чем шлюз записал предыдущую неудачу
 		sw := &codeWriter{ResponseWriter: w}
-		next.ServeHTTP(sw, r)
 		if isLogin(path) && r.Method != http.MethodGet {
-			f.loginResult(addr, sw.code)
+			sw.onCode = func(code int) { f.loginResult(addr, code) }
 		}
+		next.ServeHTTP(sw, r)
+		sw.note(http.StatusOK) // Сёма ничего не написала — net/http ответит 200
 	})
 }
 
@@ -287,19 +291,28 @@ func (f *filter) sweep(now time.Time) {
 type codeWriter struct {
 	http.ResponseWriter
 	code int
+	// onCode — узнать код ответа раньше, чем его увидит клиент
+	onCode func(int)
+}
+
+// note — запомнить код первым из вызовов и сообщить о нём один раз.
+func (w *codeWriter) note(code int) {
+	if w.code != 0 {
+		return
+	}
+	w.code = code
+	if w.onCode != nil {
+		w.onCode(code)
+	}
 }
 
 func (w *codeWriter) WriteHeader(code int) {
-	if w.code == 0 {
-		w.code = code
-	}
+	w.note(code)
 	w.ResponseWriter.WriteHeader(code)
 }
 
 func (w *codeWriter) Write(b []byte) (int, error) {
-	if w.code == 0 {
-		w.code = http.StatusOK
-	}
+	w.note(http.StatusOK)
 	return w.ResponseWriter.Write(b)
 }
 
