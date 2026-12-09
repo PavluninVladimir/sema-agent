@@ -292,6 +292,38 @@ func TestUnknownPathNeverReachesSema(t *testing.T) {
 	}
 }
 
+// Неудачный вход считается раньше, чем отказ дойдёт до человека: попытка,
+// посланная сразу за отказом, уже упирается в край, даже пока Сёма
+// дописывает ответ. Раньше счёт шёл после конца ответа, и на медленной
+// машине CI следующая попытка проскакивала к Сёме.
+func TestLoginBanCountedBeforeReplyEnds(t *testing.T) {
+	hold := make(chan struct{})
+	env := newHarness(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		w.(http.Flusher).Flush()
+		<-hold // ответ не кончается, пока проверка не отпустит
+	}), func(cfg *Config) { cfg.LoginTries = 1; cfg.LoginBan = time.Minute })
+	defer close(hold)
+
+	first, err := http.Post(env.edge.URL+"/api/auth/login/finish", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Body.Close()
+	if first.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("ждали отказ Сёмы, получили %d", first.StatusCode)
+	}
+	// первый ответ ещё не дописан, а вторая попытка уже идёт
+	second, err := http.Post(env.edge.URL+"/api/auth/login/finish", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Body.Close()
+	if second.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("вторая попытка прошла к Сёме, пока шлюз не досчитал первую: %d", second.StatusCode)
+	}
+}
+
 // Перебор входа закрывает адрес на время, и это видно в счётчиках.
 func TestLoginBruteForceBansAddr(t *testing.T) {
 	env := newHarness(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
