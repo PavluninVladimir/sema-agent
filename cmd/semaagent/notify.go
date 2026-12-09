@@ -245,7 +245,8 @@ func (n *notifier) stateFor(key string, conn *semalink.Conn) func(up bool, why s
 	}
 }
 
-// learnAddress — спросить Сёму, как её открывать в браузере. Ответ не
+// learnAddress — спросить Сёму, как её открывать в браузере и какой она
+// версии (версию Сёма называет с 9 декабря 2026, меню пишет её «Служба»). Ответ не
 // зависит от способностей: адрес приходил только с уведомлениями, и новый
 // агент, которому их ещё не разрешили, открывал экран «Способности» по
 // адресу подключения (sema.local), где ключ входа домена не работает, —
@@ -259,11 +260,13 @@ func (n *notifier) learnAddress(key string, conn *semalink.Conn) {
 		return
 	}
 	var res struct {
-		Addr string `json:"адрес"`
+		Addr    string `json:"адрес"`
+		Version string `json:"версия"`
 	}
 	addr := ""
 	if json.Unmarshal(raw, &res) == nil {
 		addr = strings.TrimSpace(res.Addr)
+		n.desk.SemaVersion(key, strings.TrimSpace(res.Version))
 	}
 	if addr == "" {
 		return
