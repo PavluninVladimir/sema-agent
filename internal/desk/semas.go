@@ -27,6 +27,9 @@ type SemaView struct {
 	// Agent — как этот агент назван у той Сёмы: экран агента там
 	// (settings:agents@<имя>) — место, где выбирают, как он обновляется
 	Agent string `json:"агент_имя,omitempty"`
+	// Version — версия этой Сёмы, как её назвала она сама (Сёма с 9 декабря 2026);
+	// окно подписывает её «Служба»
+	Version string `json:"версия,omitempty"`
 }
 
 // SemaInfo — что известно о Сёме без провода: из каталога агента.
@@ -111,6 +114,15 @@ func (d *Desk) SemaAddress(key, addr string) {
 	d.editSema(key, func(v *SemaView) { v.Addr = addr })
 }
 
+// SemaVersion — версия этой Сёмы. Пустой ответ (Сёма до 9 декабря 2026 её не
+// называет) прежнюю не стирает.
+func (d *Desk) SemaVersion(key, v string) {
+	if v == "" {
+		return
+	}
+	d.editSema(key, func(s *SemaView) { s.Version = v })
+}
+
 // SemaAddr — адрес Сёмы, где открывать её экраны.
 func (d *Desk) SemaAddr(key string) string {
 	d.mu.Lock()
@@ -170,6 +182,7 @@ func (d *Desk) syncTopLocked() {
 			if v.Addr != "" {
 				d.state.Addr, d.address = v.Addr, v.Addr
 			}
+			d.state.Sema = v.Version
 		}
 	}
 	d.state.Wait = total

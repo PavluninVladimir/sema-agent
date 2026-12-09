@@ -17,9 +17,15 @@ func TestSemasTopIsMainWaitIsTotal(t *testing.T) {
 	d.SemaCount("", 9)
 	d.SemaCount("work.example.org", 3)
 	d.SemaAddress("", "https://sema.example")
+	d.SemaVersion("", "1.0.21")
+	d.SemaVersion("work.example.org", "1.0.19")
+	d.SemaVersion("", "") // старая Сёма версию не называет — прежняя остаётся
 	st := d.state
-	if !st.Link || st.Since != "16:00" || st.Wait != 12 || st.Addr != "https://sema.example" {
+	if !st.Link || st.Since != "16:00" || st.Wait != 12 || st.Addr != "https://sema.example" || st.Sema != "1.0.21" {
 		t.Fatalf("верх состояния: %+v", st)
+	}
+	if st.Semas[1].Version != "1.0.19" {
+		t.Fatalf("версия второй Сёмы: %+v", st.Semas[1])
 	}
 	if len(st.Semas) != 2 || !st.Semas[0].Main || st.Semas[1].Err != "EOF" || st.Semas[1].Wait != 3 {
 		t.Fatalf("список: %+v", st.Semas)
