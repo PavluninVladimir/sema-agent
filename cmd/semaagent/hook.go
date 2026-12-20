@@ -97,7 +97,7 @@ const cardsHintClaude = "У Claude Code эти инструменты отлож
 // карточки живут у агента и без Сёмы.
 func sessionStartText(agent, memory string) string {
 	hint := cardsHint
-	if !strings.EqualFold(agent, "Codex") {
+	if agent == "Claude Code" {
 		hint += "\n" + cardsHintClaude
 	}
 	if strings.TrimSpace(memory) == "" {
@@ -109,6 +109,10 @@ func sessionStartText(agent, memory string) string {
 // noteText — что дописать в сводку сессии. Codex отдаёт реплики прямо в
 // хук, Claude Code — только путь к стенограмме.
 func noteText(kind, agent string, e hookEvent) string {
+	// Файл стенограммы интерпретируется только адаптером своего формата.
+	if agent != "Claude Code" && agent != "Codex" {
+		e.TranscriptPath, e.AgentTranscript = "", ""
+	}
 	if kind == "subagent-note" {
 		last := lastAssistant(e)
 		if last == "" {

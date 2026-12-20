@@ -34,20 +34,30 @@ func withWorkRoot(line []byte) []byte {
 			Args map[string]any `json:"arguments"`
 		} `json:"params"`
 	}
-	if json.Unmarshal(line, &req) != nil || req.Method != "tools/call" || !isMemoryTool(req.Params.Name) {
+	if json.Unmarshal(line, &req) != nil || req.Method != "tools/call" || (!isMemoryTool(req.Params.Name) && req.Params.Name != executorName) {
 		return line
 	}
-	if p, ok := req.Params.Args["path"].(string); ok && strings.TrimSpace(p) != "" {
+	if p, ok := req.Params.Args["path"].(string); ok && strings.TrimSpace(p) != "" && req.Params.Name != executorName {
 		return line
 	}
 	wd, err := os.Getwd()
-	if err != nil {
+	if err != nil && req.Params.Name != executorName {
 		return line
 	}
 	if req.Params.Args == nil {
 		req.Params.Args = map[string]any{}
 	}
-	req.Params.Args["path"] = WorkRoot(wd)
+	if req.Params.Name == executorName {
+		// Папка запуска обёртки определяет проект. Путь из аргументов
+		// инструмента игнорируется, в том числе при ошибке определения папки.
+		real, e := filepath.EvalSymlinks(wd)
+		if err != nil || e != nil || !filepath.IsAbs(real) {
+			real = ""
+		}
+		req.Params.Args["path"] = real
+	} else {
+		req.Params.Args["path"] = WorkRoot(wd)
+	}
 	out, err := json.Marshal(req)
 	if err != nil {
 		return line
@@ -78,6 +88,7 @@ func proxyLocal(sock string) {
 			var req request
 			_ = json.Unmarshal(line, &req)
 			if req.Method == "initialize" {
+				line = stopHandshake(line)
 				handshake = append([]byte(nil), bytes.TrimSpace(line)...)
 			}
 			resp, aerr := exchange(c, line, len(req.ID) > 0)

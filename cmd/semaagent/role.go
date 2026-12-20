@@ -71,14 +71,14 @@ const CanGateway = "шлюз"
 // способности»). TestКаждаяСпособностьРасписанаПоРолям следит, чтобы
 // новая способность не осталась вне этой карты и не разошлась молча.
 var roleCapabilities = map[Role]map[string]bool{
-	RoleResident: {"код": true, "память": true, "уведомления": true},
+	RoleResident: {canManaged: true, canExecutor: true, "код": true, "память": true, "уведомления": true},
 	RoleGateway:  {CanGateway: true},
 }
 
 // allKnownCapabilities — полный список способностей, которые вообще умеет
 // объявлять этот бинарник, независимо от роли и от того, что доступно на
 // машине (candidateCapabilities сужает его по месту).
-var allKnownCapabilities = []string{"код", "память", "уведомления", CanGateway}
+var allKnownCapabilities = []string{"код", "память", "уведомления", canExecutor, canManaged, CanGateway}
 
 // allowedForRole — способности из candidate, которые роли положены, и
 // отдельно отсеянные — с причиной для журнала. Несписочная способность
