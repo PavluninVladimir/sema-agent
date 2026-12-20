@@ -1,3 +1,5 @@
+<img src="logo.png" width="72" height="72" alt="">
+
 # sema-agent — агент Сёмы на вашей машине
 
 ## In English
