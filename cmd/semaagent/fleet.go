@@ -43,8 +43,9 @@ type fleet struct {
 	linkFlag string // -link из файла службы: адрес провода главной
 	// build — провод к Сёме со всеми обработчиками; run — держать его
 	// (подменяется в тестах)
-	build func(s semas.Sema) *semalink.Conn
-	run   func(ctx context.Context, c *semalink.Conn)
+	build   func(s semas.Sema) *semalink.Conn
+	run     func(ctx context.Context, c *semalink.Conn)
+	managed func(context.Context, semas.Sema, *semalink.Conn)
 	// enroll — вход по коду (подменяется в тестах)
 	enroll semas.EnrollFunc
 	role   Role
@@ -134,6 +135,9 @@ func (f *fleet) Sync() {
 			log.Printf("связь с Сёмой: поднимаю провод к %s (%s)", st.w.s.Name(), st.w.s.Link)
 		}
 		go f.run(st.ctx, st.w.conn)
+		if f.managed != nil {
+			go f.managed(st.ctx, st.w.s, st.w.conn)
+		}
 	}
 	if len(want) == 0 && changed {
 		log.Printf("связь с Сёмой: ни одна Сёма не подключена — жду подключения из приложения или -enroll")

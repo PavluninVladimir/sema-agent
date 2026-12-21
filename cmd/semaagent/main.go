@@ -66,7 +66,7 @@ func machineCapabilities(hasDesktop bool) []string {
 	// шлюзовая есть на любой машине: ей не нужен ни рабочий стол, ни
 	// языковые серверы. Роли она всё равно не перепадёт — capabilitiesFor
 	// отсеет её у агента с названной причиной
-	can := []string{"код", "память", CanGateway}
+	can := []string{"код", "память", canExecutor, CanGateway}
 	if hasDesktop {
 		can = append(can, "уведомления")
 	}
@@ -147,8 +147,8 @@ func newFlags(fs *flag.FlagSet) *agentFlags {
 			"Без единой Сёмы демон живёт и ждёт подключения"),
 		add:         fs.Bool("add", false, "с -enroll: подключить ещё одну Сёму (первая подключённая становится главной)"),
 		home:        fs.String("home", defaultHome(), "где хранить удостоверение агента"),
-		hook:        fs.String("hook", "", "вид события хука: session-start, note, session-end, subagent-note"),
-		who:         fs.String("agent", "Claude Code", "кто спрашивает память: Claude Code, Codex"),
+		hook:        fs.String("hook", "", "вид события хука: session-start, note, session-end, subagent-note, executor-stop"),
+		who:         fs.String("agent", "Claude Code", "клиент памяти, например Pi, Claude Code, Qwen Code, Codex"),
 		maxServers:  fs.Int("max", 3, "сколько языковых серверов держать одновременно"),
 		idleMin:     fs.Int("idle", 20, "через сколько минут тишины гасить языковой сервер"),
 		knowledgeMs: fs.Int("knowledge-ms", 800, "сколько миллисекунд карточка ждёт приложение из памяти Сёмы; истёк срок — карточка уходит с пометкой"),
@@ -193,7 +193,16 @@ func main() {
 	// стандартный выход. Код возврата всегда нулевой — сессия агента
 	// разработки не должна падать из-за памяти
 	if *hook != "" {
-		printHook(*hook, *who, runHook(*hook, *who, *home, os.Stdin))
+		client := *who
+		if *hook == "executor-stop" {
+			if reason := executorStop(*home, client, os.Stdin); reason != "" {
+				_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"decision": "block", "reason": reason})
+			} else {
+				fmt.Println("{}")
+			}
+			return
+		}
+		printHook(*hook, client, runHook(*hook, client, *home, os.Stdin))
 		return
 	}
 
@@ -289,6 +298,7 @@ func main() {
 	srv.knowledgeWait = time.Duration(*f.knowledgeMs) * time.Millisecond
 	if pool != nil {
 		srv.tools = tools(pool, srv)
+
 	}
 
 	// демон живёт сетью: разговор по stdio ведём заодно, но выход из него
@@ -333,6 +343,7 @@ func main() {
 			n = newNotifier(*home)
 			n.fleet = fl
 		}
+		fl.managed = runManaged
 		fl.build = func(s semas.Sema) *semalink.Conn {
 			r := roleFromIdentity(s.ID.Role, true)
 			sc, _ := allowedForRole(r, candidateCapabilities())
@@ -342,6 +353,9 @@ func main() {
 			handlers := map[string]semalink.Handler{}
 			if hasCap(sc, "код") && pool != nil {
 				handlers = agentHandlers(srv)
+			}
+			if r == RoleResident && hasCap(sc, canExecutor) && len(managedProfiles(s)) > 0 {
+				sc, _ = allowedForRole(r, append(sc, canManaged))
 			}
 			c := semalink.New(s.ID, s.Link, sc, string(r), Version, handlers)
 			c.Name = s.Key
@@ -382,6 +396,12 @@ func main() {
 	// «код» собраны выше, и память в них попасть не должна — иначе Сёма
 	// спрашивала бы саму себя через агента. Реестр дописываем до того,
 	// как провод и двери начнут его читать
+	if hasCap(caps, canExecutor) {
+		srv.tools = append(srv.tools, localCatalog())
+	}
+	if hasCap(caps, canExecutor) && toSema != nil {
+		srv.tools = append(srv.tools, executorTool(toSema))
+	}
 	if hasCap(caps, "память") {
 		srv.tools = append(srv.tools, memoryTools(toSema)...)
 	}
@@ -636,7 +656,9 @@ func agentHandlers(srv *server) map[string]semalink.Handler {
 	}
 	out := map[string]semalink.Handler{}
 	for _, t := range srv.tools {
-		out["код."+t.Name] = call(t.Name)
+		if t.Name != executorName && t.Name != "executor_capabilities" && !isMemoryTool(t.Name) {
+			out["код."+t.Name] = call(t.Name)
+		}
 	}
 	// «Умения» — тот же список, что видит Codex по MCP: Сёма спрашивает
 	// его по каналу, а не по HTTP, и держит справочник свежим.
@@ -692,7 +714,9 @@ func agentHandlers(srv *server) map[string]semalink.Handler {
 	// ему то, чего он позвать не может, значит соврать
 	names := make([]string, 0, len(srv.tools))
 	for _, t := range srv.tools {
-		names = append(names, t.Name)
+		if _, ok := out["код."+t.Name]; ok {
+			names = append(names, t.Name)
+		}
 	}
 	out["код.умения"] = func(ctx context.Context, _ json.RawMessage) (any, error) {
 		return map[string]any{"tools": names}, nil

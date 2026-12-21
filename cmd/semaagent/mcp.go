@@ -11,6 +11,7 @@ package main
 
 import (
 	"bufio"
+	"crypto/rand"
 	"encoding/json"
 	"io"
 	"log"
@@ -20,14 +21,16 @@ import (
 	"sync"
 	"time"
 
+	semalink "github.com/PavluninVladimir/sema-agent/internal/link"
 	"github.com/PavluninVladimir/sema-agent/internal/lsp"
 )
 
 type request struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params"`
+	StopBinding string          `json:"semaStop,omitempty"`
+	JSONRPC     string          `json:"jsonrpc"`
+	ID          json.RawMessage `json:"id"`
+	Method      string          `json:"method"`
+	Params      json.RawMessage `json:"params"`
 }
 
 type response struct {
@@ -51,6 +54,7 @@ type tool struct {
 }
 
 type server struct {
+	stops stopRegistry
 	tools []tool
 	pool  *lsp.Pool
 	sema  memoryCaller // провод к Сёме; nil — работаем в одиночку
@@ -171,7 +175,7 @@ func (s *server) byName(name string) *tool {
 // session — состояние одного разговора: кто на том конце. Для памяти это
 // важно: потребитель ищется по паре «кто спрашивает плюс папка», и Claude
 // Code с Codex в одной папке — разные потребители с разными сессиями.
-type session struct{ client string }
+type session struct{ client, executor, turn, stop string }
 
 func (s *server) handle(req request, sess *session) *response {
 	ok := func(v any) *response { return &response{JSONRPC: "2.0", ID: req.ID, Result: v} }
@@ -179,6 +183,11 @@ func (s *server) handle(req request, sess *session) *response {
 		return &response{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: code, Message: msg}}
 	}
 	switch req.Method {
+	case stopMethod:
+		if sess == nil || sess.turn != "" {
+			return ok("")
+		}
+		return ok(s.takeStop(req.Params))
 	case "initialize":
 		var p struct {
 			ClientInfo struct {
@@ -187,6 +196,13 @@ func (s *server) handle(req request, sess *session) *response {
 		}
 		if json.Unmarshal(req.Params, &p) == nil && sess != nil {
 			sess.client = clientName(p.ClientInfo.Name)
+			sess.executor = executorClient(p.ClientInfo.Name)
+			s.stops.clear(sess.turn)
+			sess.turn = rand.Text()
+			sess.stop = ""
+			if stopClient(sess.executor) && threadPattern.MatchString(req.StopBinding) {
+				sess.stop = req.StopBinding
+			}
 		}
 		return ok(map[string]any{
 			"protocolVersion": "2024-11-05",
@@ -245,15 +261,39 @@ func (s *server) handle(req request, sess *session) *response {
 		// выданы паре «агент разработки плюс папка», и подменять его
 		// именем агента значило бы слить всех в одного. Карточкам
 		// имя нужно по той же причине: приложение к ним берётся из памяти
-		if sess != nil && sess.client != "" {
+		if p.Name == "executor_capabilities" {
+			p.Args = map[string]any{}
+		}
+		// В локальных хуках без initialize агент указан явно. После initialize
+		// имя берётся из сеанса. Старые названия областей памяти остаются прежними.
+		if p.Name == executorName || p.Name == "executor_capabilities" {
+			delete(p.Args, "client")
+			if sess != nil && sess.executor != "" {
+				if p.Args == nil {
+					p.Args = map[string]any{}
+				}
+				p.Args["client"] = sess.executor
+				if p.Name == executorName {
+					p.Args["session"] = sess.turn
+				} else if sess.stop != "" {
+					p.Args["continuation"] = true
+				}
+			}
+		} else if sess != nil && sess.client != "" {
 			if p.Args == nil {
 				p.Args = map[string]any{}
 			}
-			if _, ok := p.Args["client"]; !ok {
-				p.Args["client"] = sess.client
-			}
+			p.Args["client"] = sess.client
+		}
+		var before *semalink.Conn
+		if p.Name == executorName && sess != nil && sess.stop != "" && str(p.Args, "operation") != "status" {
+			s.stops.clear(sess.turn)
+			before = s.stopConn(str(p.Args, "path"))
 		}
 		text, err := t.Run(p.Args)
+		if before != nil && err == nil {
+			s.registerStop(sess, str(p.Args, "path"), str(p.Args, "operation"), text, before)
+		}
 		// старт сессии — повод сверить принципы из CLAUDE.md: файл мог
 		// измениться с прошлого раза. В фоне, хук ждать не должен
 		if p.Name == "memory_session_start" && err == nil {
@@ -280,7 +320,7 @@ func (s *server) handle(req request, sess *session) *response {
 	return fail(-32601, "неизвестный метод "+req.Method)
 }
 
-// serveStdio — рот для Claude Code и Codex: JSON-RPC построчно.
+// serveStdio — вход для клиентов MCP: JSON-RPC построчно.
 func (s *server) serveStdio(in io.Reader, out io.Writer) {
 	r := bufio.NewReaderSize(in, 1<<20)
 	enc := json.NewEncoder(out)
@@ -341,16 +381,9 @@ func savingsPath(home string) string {
 // именами обязательно: области памяти выданы «Claude Code» и «Codex», и
 // новое написание отрезало бы их от собственных записей.
 func clientName(name string) string {
-	low := strings.ToLower(strings.TrimSpace(name))
-	switch {
-	case low == "":
-		return ""
-	case strings.Contains(low, "claude"):
-		return "Claude Code"
-	case strings.Contains(low, "codex"):
-		return "Codex"
-	case strings.Contains(low, "cursor"):
-		return "Cursor"
+	switch canonical := executorClient(name); canonical {
+	case "Claude Code", "Codex", "Cursor":
+		return canonical
 	}
 	return strings.TrimSpace(name)
 }
