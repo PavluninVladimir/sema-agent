@@ -81,6 +81,7 @@ func (s *server) serveLocal(l net.Listener) {
 			r := bufio.NewReaderSize(c, 1<<20)
 			enc := json.NewEncoder(c)
 			sess := &session{}
+			defer func() { s.stops.clear(sess.turn) }()
 			for {
 				line, err := r.ReadBytes('\n')
 				if len(strings.TrimSpace(string(line))) > 0 {

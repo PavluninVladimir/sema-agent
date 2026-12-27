@@ -42,7 +42,8 @@ var semaPaths = struct {
 		// домашнего экрана, остальные называет manifest — без них значок пустой
 		"/icon-180.png", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png",
 		"/icon-maskable.svg", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png",
-		"/favicon.ico",
+		"/favicon.ico", "/favicon.svg", "/safari-pinned-tab.svg",
+		"/favicon-16x16.png", "/favicon-32x32.png", "/favicon-48x48.png",
 		// значок пуша в строке состояния Android: без него там серый кружок
 		"/icon-badge.png",
 		// вход человека и страницы веб-клиента

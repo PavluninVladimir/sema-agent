@@ -804,9 +804,15 @@ func TestTelegramAndGitHubPathsKnown(t *testing.T) {
 func TestAppIconsKnown(t *testing.T) {
 	for _, p := range []string{"/icon-180.png", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png",
 		"/icon-maskable.svg", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png", "/favicon.ico",
+		"/favicon.svg", "/favicon-16x16.png", "/favicon-32x32.png", "/favicon-48x48.png", "/safari-pinned-tab.svg",
 		"/icon-badge.png"} {
 		if !Known(p) {
 			t.Errorf("%s: шлюз не пускает значок приложения", p)
+		}
+	}
+	for _, p := range []string{"/favicon-links.html", "/favicon-64x64.png", "/favicon.svg/extra", "/safari-pinned-tab.svg/"} {
+		if Known(p) {
+			t.Errorf("%s: шлюз пропускает посторонний путь", p)
 		}
 	}
 }

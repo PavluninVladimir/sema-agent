@@ -1,155 +1,277 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
+	"encoding/json"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
-	"time"
-
-	semalink "github.com/PavluninVladimir/sema-agent/internal/link"
-	"github.com/PavluninVladimir/sema-agent/internal/semas"
 )
 
-func TestDevelopmentPeer(t *testing.T) {
-	home := os.Getenv("SEMA_WIRE_FIXTURE")
-	if home == "" {
-		t.Skip("стенд запускается из TestDevelopmentAgentWire")
+type blockedMemory struct{ t *testing.T }
+
+func (b blockedMemory) Call(context.Context, string, any) (json.RawMessage, error) {
+	b.t.Fatal("обращение к запрещённой памяти")
+	return nil, nil
+}
+
+func TestDevelopmentConsent(t *testing.T) {
+	d := newStudio(t.TempDir(), blockedMemory{t})
+	if e := d.save("settings.json", defaults()); e != nil {
+		t.Fatal(e)
 	}
-	phase := os.Getenv("SEMA_WIRE_PHASE")
-	project := filepath.Join(home, "project")
-	f := newFleet(home, "")
-	f.build = func(s semas.Sema) *semalink.Conn {
-		return semalink.New(s.ID, s.Link, []string{"память"}, "житель", "test", nil)
+	calls := 0
+	tools := append(memoryTools(d.memory), tool{Name: "context", Run: func(a map[string]any) (string, error) {
+		calls++
+		if str(a, "client") != "" {
+			t.Fatal("не отключена память")
+		}
+		return "код", nil
+	}})
+	d.guard(tools)
+	d.ask = func(string) bool { return false }
+	args := map[string]any{"client": "test", "path": t.TempDir()}
+	for _, v := range tools {
+		if _, e := v.Run(args); e == nil {
+			t.Fatal(v.Name)
+		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
-	defer cancel()
-	links := map[string]string{}
-	for _, s := range f.list() {
-		links[s.Key] = fmt.Sprintf("%x", sha256.Sum256([]byte(s.ID.Root)))
-		c := f.build(s)
-		f.wires[s.Key] = &wire{s: s, conn: c}
-		if phase == "desk" && s.Key == "" || (phase == "server" || phase == "pinned") && s.Key == "desk.test" {
+	if calls != 0 {
+		t.Fatal(calls)
+	}
+	d.ask = func(s string) bool { return strings.Contains(s, "Чтение кода") }
+	got, e := tools[len(tools)-1].Run(args)
+	if e != nil || !strings.HasPrefix(got, "код") || !strings.Contains(got, "Память не разрешена") || calls != 1 {
+		t.Fatal(got, e)
+	}
+}
+func TestDevelopmentIndex(t *testing.T) {
+	d := newStudio(t.TempDir(), nil)
+	c := defaults()
+	c.Root = t.TempDir()
+	c.Embedding = "local"
+	if e := exec.Command("git", "init", "-q", c.Root).Run(); e != nil {
+		t.Fatal(e)
+	}
+	put := func(path, s string) {
+		if e := os.WriteFile(filepath.Join(c.Root, path), []byte(s), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	put("code.go", "func Save() { Read() }\nfunc Read() {}")
+	put("secrets.go", "func Leak() {}")
+	var count atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var a struct{ Input []string }
+		json.NewDecoder(r.Body).Decode(&a)
+		var data []any
+		for i, s := range a.Input {
+			v := []int{1, 0}
+			if strings.Contains(s, "func Read") {
+				v = []int{0, 1}
+			}
+			data = append(data, map[string]any{"index": i, "embedding": v})
+			count.Add(1)
+		}
+		json.NewEncoder(w).Encode(map[string]any{"data": data})
+	}))
+	defer srv.Close()
+	c.Port = srv.Listener.Addr().(*net.TCPAddr).Port
+	q := func() string {
+		s, e := d.find(t.Context(), c, "сохранение", "", 80)
+		if e != nil || len(s) > 240 {
+			t.Fatal(s, e)
+		}
+		return s
+	}
+	s := q()
+	if !strings.Contains(s, "Save") || !strings.Contains(s, "≈ Read") || strings.Contains(s, "Leak") || count.Load() != 3 {
+		t.Fatal(s, count.Load())
+	}
+	put("code.go", "func Write() { Read() }\nfunc Read() {}")
+	s = q()
+	if strings.Contains(s, "Save") || !strings.Contains(s, "Write") || count.Load() != 5 {
+		t.Fatal(s, count.Load())
+	}
+	if s, e := d.find(t.Context(), c, "Write", "other", 80); e != nil || strings.Contains(s, "Write") {
+		t.Fatal(s, e)
+	}
+}
+func TestDevelopmentRun(t *testing.T) {
+	d := newStudio(t.TempDir(), nil)
+	d.ask = func(string) bool { return true }
+	c := defaults()
+	c.Root = t.TempDir()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var a struct {
+			Model    string
+			Messages []struct{ Content string }
+		}
+		json.NewDecoder(r.Body).Decode(&a)
+		if a.Model == "bad" {
+			http.Error(w, "bad", 500)
+			return
+		}
+		if !strings.Contains(a.Messages[0].Content, "Приводи путь") {
+			t.Error("нет навыка")
+		}
+		if a.Model == "review" && !strings.Contains(a.Messages[1].Content, "готово") {
+			t.Error("нет отчёта")
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"готово"}}],"usage":{"prompt_tokens":88,"completion_tokens":12}}`)
+	}))
+	defer srv.Close()
+	c.Port = srv.Listener.Addr().(*net.TCPAddr).Port
+	for i := range c.Roles {
+		r := &c.Roles[i]
+		r.Code = false
+		r.Model = "bad"
+		r.Fallback = "local"
+		if r.Name == "Ревьюер" {
+			r.Model = "review"
+		}
+	}
+	if e := c.validate(); e != nil {
+		t.Fatal(e)
+	}
+	j, e := d.run(t.Context(), c, c.Teams[1], "анализ")
+	if e != nil || len(j.Results) != 3 || j.Results[0].Model != "local" || j.Results[2].Input != 88 {
+		t.Fatal(j, e)
+	}
+	var h []job
+	if d.read("history.json", &h) != nil || len(h) != 1 {
+		t.Fatal(h)
+	}
+}
+func TestDevelopmentHTTP(t *testing.T) {
+	d := newStudio(t.TempDir(), nil)
+	host := "127.0.0.1:8123"
+	h := d.handler(host, "key")
+	for _, key := range []string{"", "key"} {
+		req := httptest.NewRequest("POST", "http://"+host+"/settings", strings.NewReader("{}"))
+		req.Header.Set("Origin", "http://"+host)
+		req.Header.Set("Authorization", "Bearer "+key)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if key == "" && w.Code != 403 || key != "" && (w.Code != 200 || !strings.Contains(w.Body.String(), "Ревьюер")) {
+			t.Fatal(w.Code)
+		}
+	}
+}
+
+func TestDevelopmentRetryVersionsAndDiff(t *testing.T) {
+	d := newStudio(t.TempDir(), nil)
+	c := defaults()
+	c.Root = t.TempDir()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 2 {
+			http.Error(w, "retry", 500)
+			return
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"готово"}}]}`)
+	}))
+	defer srv.Close()
+	c.Port = srv.Listener.Addr().(*net.TCPAddr).Port
+	for i := range c.Roles {
+		c.Roles[i].Code = false
+		c.Roles[i].Previous = false
+		c.Roles[i].Model = "model"
+	}
+	if e := d.configure(c); e != nil {
+		t.Fatal(e)
+	}
+	old, e := d.run(t.Context(), c, c.Teams[0], "test")
+	if e != nil || !old.Retry || old.Completed != 1 {
+		t.Fatal(old, e)
+	}
+	j, e := d.resume(t.Context(), c, c.Teams[0], "test", &old)
+	if e != nil || j.Retry || j.Completed != 2 || calls.Load() != 3 {
+		t.Fatal(j, e)
+	}
+	c.Budget++
+	if e = d.configure(c); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = d.resume(t.Context(), c, c.Teams[0], "test", &old); e == nil {
+		t.Fatal("не проверена версия")
+	}
+	if v, e := d.versions(); e != nil || len(v) != 2 {
+		t.Fatal(e)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = c.Root
+		if out, e := cmd.CombinedOutput(); e != nil {
+			t.Fatal(e, string(out))
+		}
+	}
+	git("init", "-q")
+	put := func(path, s string) {
+		if e := os.WriteFile(filepath.Join(c.Root, path), []byte(s), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	put("code.go", "func Save() {}")
+	put("code_test.go", "func TestSave() {}")
+	git("add", ".")
+	git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
+	put("code.go", "func SaveMore() {}")
+	s, e := d.changes(t.Context(), c)
+	if e != nil || !strings.Contains(s, "code_test.go") || !strings.Contains(s, "+func SaveMore") {
+		t.Fatal(s, e)
+	}
+}
+
+func TestDevelopmentReadTools(t *testing.T) {
+	c := defaults()
+	c.Root = t.TempDir()
+	d := newStudio(t.TempDir(), nil)
+	if e := exec.Command("git", "init", "-q", c.Root).Run(); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.WriteFile(filepath.Join(c.Root, "code.go"), []byte("func Save() { Read() }\nfunc Read() {}"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e := d.configure(c); e != nil {
+		t.Fatal(e)
+	}
+	ts := append(d.readTools(), d.contextTool())
+	d.guard(ts)
+	d.ask = func(string) bool { return false }
+	for _, v := range ts {
+		if _, e := v.Run(map[string]any{"path": c.Root}); e == nil {
+			t.Fatal(v.Name)
+		}
+	}
+	d.ask = func(string) bool { return true }
+	for _, v := range ts {
+		if _, e := v.Run(map[string]any{"path": "/"}); e == nil {
+			t.Fatal(v.Name)
+		}
+		if v.Name == "change_diff" || v.Name == "change_verify" {
 			continue
 		}
-		go c.Run(ctx)
-		for !c.Live() {
-			if ctx.Err() != nil {
-				t.Fatal("нет связи", s.Key)
-			}
-			time.Sleep(10 * time.Millisecond)
+		s, e := v.Run(map[string]any{"path": c.Root, "file": "code.go", "symbol": "Save", "task": "Save"})
+		if e != nil || !strings.Contains(s, "Save") {
+			t.Fatal(v.Name, s, e)
 		}
-	}
-	if err := os.MkdirAll(project, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := configureDevelopment(home, "", false, project, links["desk.test"], links[""]); err != nil {
-		t.Fatal(err)
-	}
-	name := developmentFile(home, project, "Codex")
-	if phase == "open" || phase == "end" {
-		method, want := "memory_session_start", links["desk.test"]
-		if phase == "end" {
-			method, want = "memory_session_end", ""
+		if v.Name == "code_slice" && strings.Contains(s, "func Read") {
+			t.Fatal(s)
 		}
-		if _, err := memoryCall(f, method, map[string]any{"client": "Codex", "path": project, "resume": true}); err != nil {
-			t.Fatal(err)
-		}
-		s, err := f.development.read(name)
-		if err != nil || s.Assigned != want || len(s.Pending) > 0 {
-			t.Fatal("назначение сессии", err)
-		}
-		return
-	}
-	if phase == "pinned" {
-		if err := memoryNote(f, project, "Codex", "session-note", time.Second); err != nil {
-			t.Fatal(err)
-		}
-		s, err := f.development.read(name)
-		if err != nil || len(s.Pending) != 1 || s.Pending[0].Source != links["desk.test"] {
-			t.Fatal("сменился получатель", err)
-		}
-		return
-	}
-	if phase == "desk" || phase == "server" {
-		text := "first-note"
-		if phase == "server" {
-			text = "second-note"
-		}
-		if err := memoryNote(f, project, "Codex", text, time.Second); err != nil {
-			t.Fatal(err)
-		}
-	} else {
-		s, err := f.development.read(name)
-		if err != nil || len(s.Pending) != 1 {
-			t.Fatal("нет очереди", err)
-		}
-		// Воспроизводим потерю квитанции источника после фиксации.
-		if phase == "retry" {
-			// Отзыв маршрута до повтора запрещает обе доставки.
-			if err := f.setFolder(project, "other.test"); err != nil {
-				t.Fatal(err)
-			}
-			f.drainDevelopment(ctx, name, &s)
-			if s.Cursor != 0 || len(s.Pending) != 1 {
-				t.Fatal("отозванное назначение")
-			}
-			if err := f.setFolder(project, s.Route); err != nil {
-				t.Fatal(err)
-			}
-		}
-		s.Pending[0].Processed = false
-		f.drainDevelopment(ctx, name, &s)
-		want := uint64(1)
-		if phase == "catchup" {
-			want = 2
-		}
-		if len(s.Pending) != 0 || s.Cursor != want {
-			t.Fatal("нет подтверждения", s.Cursor)
-		}
-
 	}
 }
 
-func TestDevelopmentJournal(t *testing.T) {
-	var j developmentJournal
-	home := t.TempDir()
-	name := developmentFile(home, "/project", "codex")
-	s := developmentState{Path: "/project", Pending: []pendingNote{newPending("private-note", "desk")}}
-	defer j.lock(name)()
-	if err := j.save(name, &s); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := os.ReadFile(name)
-	if err != nil || bytes.Contains(raw, []byte("private-note")) {
-		t.Fatal("открытая запись", err)
-	}
-	var fresh developmentJournal
-	got, err := fresh.read(name)
-	if err != nil || got.Pending[0] != s.Pending[0] {
-		t.Fatal("рестарт", err)
-	}
-	raw[len(raw)-1] ^= 1
-	if err = os.WriteFile(name, raw, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = fresh.read(name); err == nil {
-		t.Fatal("принята испорченная запись")
-	}
-}
-
-func TestDevelopmentMalformedFolders(t *testing.T) {
-	f := newFleet(t.TempDir(), "")
-	if err := os.WriteFile(semas.FoldersPath(f.home), []byte("{"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.Call(context.Background(), "память.note", map[string]any{"path": "/private"}); err == nil || err == errNoSema {
-		t.Fatal("не остановились до маршрутизации", err)
-	}
-	if err := f.setFolder("/other", "desk.test"); err == nil {
-		t.Fatal("повреждённые назначения перезаписаны")
+func TestDevelopmentKeyHeader(t *testing.T) {
+	if keyHeader.MatchString("check PRIVATE KEY-----") || !keyHeader.MatchString("-----BEGIN "+"OPENSSH PRIVATE KEY-----") {
+		t.Fatal("неверное распознавание заголовка")
 	}
 }
