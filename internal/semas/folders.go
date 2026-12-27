@@ -6,6 +6,7 @@ package semas
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,21 +23,35 @@ func FoldersPath(home string) string { return filepath.Join(home, foldersName) }
 
 // LoadFolders — папка → ключ Сёмы; нет файла — пусто.
 func LoadFolders(home string) map[string]string {
+	folders, _ := ReadFolders(home)
+	return folders
+}
+
+// ReadFolders отличает чистую установку от повреждённого назначения.
+// При ошибке нельзя молча отправить рабочие данные главному Сёме.
+func ReadFolders(home string) (map[string]string, error) {
+	raw, err := os.ReadFile(FoldersPath(home))
+	if os.IsNotExist(err) {
+		return map[string]string{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	var f foldersFile
-	if raw, err := os.ReadFile(FoldersPath(home)); err == nil {
-		_ = json.Unmarshal(raw, &f)
+	if json.Unmarshal(raw, &f) != nil || f.Map == nil {
+		return nil, errors.New("не удалось прочитать назначения папок")
 	}
-	if f.Map == nil {
-		f.Map = map[string]string{}
-	}
-	return f.Map
+	return f.Map, nil
 }
 
 // SetFolder — назначить папке Сёму; пустой ключ снимает назначение
 // (память папки снова идёт в главную).
 func SetFolder(home, path, key string) error {
 	path = cleanPath(path)
-	m := LoadFolders(home)
+	m, err := ReadFolders(home)
+	if err != nil {
+		return err
+	}
 	if key == "" {
 		delete(m, path)
 	} else {
