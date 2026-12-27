@@ -1,0 +1,123 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Разработка · Сёма</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1060px;padding:26px 4%;font:15px/1.5 system-ui;color:#172d32;background:#f5f7f6}
+header,nav,.line{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}b{font-size:20px}nav{margin:24px 0 16px;gap:5px}
+button,input,textarea,select{font:inherit;border:1px solid #ccd8d5;border-radius:8px;padding:9px 13px;background:white;color:inherit}
+button{cursor:pointer;font-weight:550}button:hover{border-color:#227563}button.active,.primary{background:#096452;color:white;border-color:#096452}nav button{background:transparent;border-color:transparent}
+section{padding:24px;background:white;border-radius:15px;border:1px solid #dee5e2}h2{font-size:22px;margin:0 0 14px}label{display:block;color:#42615b;font-size:14px;margin:12px 0}
+input:not([type=checkbox]),textarea,select{display:block;width:100%;margin-top:5px;color:#162d28}input[type=checkbox]{accent-color:#096452}textarea{resize:vertical;min-height:110px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(195px,1fr));gap:12px}
+small,p{color:#536b67}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.6 ui-monospace,monospace}
+#status{color:#8b4515;max-width:440px}button:disabled{opacity:.5}details{padding:14px 0;border-bottom:1px solid #ddd}summary{cursor:pointer}article{padding:10px 18px;background:#f3f6f5;margin:12px 0;border-radius:10px}
+</style>
+<header><b>Сёма / Разработка</b><div class="line"><span id="status" role="status"></span><button class="primary" id="save">Сохранить настройки</button></div></header>
+<nav id="tabs"></nav><section id="main"></section>
+<script>
+const $=id=>document.getElementById(id),key=location.hash.slice(1),main=$('main'),statusEl=$('status')
+let change={Repo:0},report=''
+let c,tab=0,role=0,team=0,task='',last=null,dirty=false
+async function api(url,data={}){
+ const res=await fetch('/'+url,{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify(data)})
+ if(!res.ok)throw Error(await res.text());return res.json()
+}
+function el(tag,text,parent=main){let x=document.createElement(tag);x.textContent=text;parent.append(x);return x}
+function box(cls='line',parent=main){let x=el('div','',parent);x.className=cls;return x}
+function act(b,fn){b.onclick=async()=>{b.disabled=true;statusEl.textContent='';try{await fn()}catch(e){statusEl.textContent=e.message}finally{b.disabled=false}}}
+function btn(t,fn,parent=main){let b=el('button',t,parent);act(b,fn);return b}
+function mark(){dirty=true;statusEl.textContent='Есть несохранённые изменения'}
+function field(o,k,title,type='text',parent=main){
+ let l=el('label',title,parent),x=el(type==='area'?'textarea':'input','',l)
+ if(type==='check'){x.type='checkbox';x.checked=o[k];l.prepend(x)}else{if(type!=='area')x.type=type;x.value=o[k]??''}
+ x.oninput=()=>{o[k]=type==='check'?x.checked:type==='number'?+x.value:x.value;mark()};return x
+}
+function pick(items,idx,fn){let s=el('select','');for(let item of items)el('option',item.Name,s);s.selectedIndex=idx;s.onchange=()=>{fn(s.selectedIndex);draw()}}
+async function save(){await api('save',{Config:c});dirty=false;statusEl.textContent='Сохранено'}
+act($('save'),save)
+async function run(path){
+ if(dirty)await save()
+ statusEl.textContent='Выполняется…'
+ last=await api(path,{Task:task,Team:c.Teams[team]?.Name});statusEl.textContent='Готово';draw()
+}
+function results(j,p){
+ if(typeof j==='string'){el('pre',j,p);return}
+ el('h3',j.Task,p)
+ for(let r of j.Results||[]){let a=el('article','',p);el('strong',r.Role+' · '+r.Model,a);el('pre',r.Error||r.Text,a);el('small','Вход / выход — '+(r.Input||'—')+' / '+(r.Output||'—')+' токенов · '+r.Duration+' мс',a)}
+}
+function draw(){
+ main.replaceChildren();$('tabs').replaceChildren()
+ ;['Проект','Роли','Навыки','Команды','Задача','История','Версии','Правки'].forEach((t,i)=>btn(t,()=>{tab=i;draw()},$('tabs')).className=i===tab?'active':'')
+ if(tab===0){
+ el('h2','Индекс проекта');field(c,'Root','Абсолютный путь к рабочей папке Git')
+ let related=field({v:(c.Related||[]).join('\n')},'v','Связанные рабочие копии · абсолютный путь на каждой строке','area')
+ related.oninput=()=>{c.Related=related.value.split('\n').map(s=>s.trim()).filter(Boolean);mark()}
+ let g=box('grid');field(c,'Embedding','Модель эмбеддингов','text',g);field(c,'Port','Порт API на 127.0.0.1','number',g);field(c,'Budget','Бюджет поиска, ≈ токенов','number',g)
+ el('p','Пустое имя модели оставляет поиск по тексту и именам. При индексации фрагменты кода сохраняются локально и передаются выбранному локальному сервису эмбеддингов. Выбирайте доверенный сервис.')
+ field(c,'Ask',' Запрашивать разовое разрешение на карточки и память в macOS для MCP и хуков','check')
+ el('p','Проверенные внешние профили получают доступ на 10 минут. Для локальных моделей разрешение разовое. Для других систем доступ при запросе отклоняется.')
+ let controls=box()
+ btn('Загрузить каталог Desk',async()=>{let v=await api('catalog');c.Roles=v.Roles;c.Skills=v.Skills;c.Teams=v.Teams;role=team=0;tab=1;mark();draw()},controls)
+ btn('Отозвать временный доступ',async()=>{statusEl.textContent=await api('revoke')},controls)
+ btn('Обновить индекс',()=>run('index'));if(typeof last==='string'&&last.startsWith('Фрагментов'))results(last,main)
+ }else if(tab===1){
+ el('h2','Специалисты');pick(c.Roles,role,i=>role=i)
+ let r=c.Roles[role],line=box()
+ btn('Добавить роль',()=>{role=c.Roles.push({Name:'Новая роль',Prompt:'',Skills:[],Budget:3000,Output:1200})-1;mark();draw()},line)
+ if(!r)return
+ btn('Копировать',()=>{role=c.Roles.push({...structuredClone(r),Name:r.Name+' — копия'})-1;mark();draw()},line)
+ btn('Удалить роль',()=>{c.Roles.splice(role,1);role=0;mark();draw()},line)
+ let g=box('grid');field(r,'Name','Название','text',g);field(r,'Model','Модель','text',g);field(r,'Fallback','Резервная модель','text',g)
+ field(r,'Executor','Профиль executors.json · оставьте пустым для локальной модели');field(r,'Prompt','Системный промпт','area')
+ g=box('grid');field(r,'Budget','Контекст, ≈ токенов','number',g);field(r,'Output','Лимит ответа','number',g);field(r,'Prefix','Папка или файл в проекте','text',g)
+ g=box();field(r,'Code',' Карточки','check',g);field(r,'Memory',' Память','check',g);field(r,'Previous',' Отчёты предыдущего этапа','check',g)
+ el('strong','Навыки');for(let n of Object.keys(c.Skills)){let x=field({v:r.Skills.includes(n)},'v',' '+n,'check');x.oninput=()=>{r.Skills=x.checked?[...r.Skills,n]:r.Skills.filter(s=>s!==n);mark()}}
+ }else if(tab===2){
+ el('h2','Библиотека навыков');let x=el('input','');x.placeholder='Название навыка'
+ btn('Добавить навык',()=>{let n=x.value.trim();if(n&&!(n in c.Skills)){c.Skills[n]='';mark();draw()}})
+ for(let n of Object.keys(c.Skills)){field(c.Skills,n,n,'area');btn('Удалить',()=>{delete c.Skills[n];for(let r of c.Roles)r.Skills=r.Skills.filter(s=>s!==n);mark();draw()})}
+ }else if(tab===3){
+ el('h2','Этапы работы');pick(c.Teams,team,i=>team=i)
+ btn('Создать команду',()=>{team=c.Teams.push({Name:'Новая команда',Stages:[[]]})-1;mark();draw()})
+ let t=c.Teams[team];if(!t)return
+ field(t,'Name','Название команды');el('p','Каждая строка — этап. Роли через запятую работают параллельно. При ошибке следующие этапы не запускаются.')
+ let x=field({v:t.Stages.map(a=>a.join(', ')).join('\n')},'v','Этапы','area')
+ x.oninput=()=>{t.Stages=x.value.trim().split('\n').map(l=>l.split(',').map(s=>s.trim()));mark()}
+ el('small',c.Roles.map(r=>r.Name).join(' · '))
+ }else if(tab===4){
+ el('h2','Новая задача');pick(c.Teams,team,i=>team=i)
+ let x=field({task},'task','Что нужно сделать?','area');x.oninput=()=>task=x.value
+ el('p','Настройки сохранятся перед запуском. Команда готовит предложения правок без записи в исходники. Последние 50 запусков хранятся на машине.')
+ let l=box();btn('Изменения и тесты',()=>run('changes'),l);btn('Найти контекст',()=>run('find'),l);btn('Запустить команду',()=>run('run'),l).className='primary'
+ if(last)results(last,main)
+ }else if(tab===7){
+ el('h2','Доработка проекта')
+ if(!change.Task)change.Task=task
+ function edit(k,label,type='text'){let x=field(change,k,label,type);x.oninput=()=>{change[k]=x.value;change.Revision=''}}
+ edit('Task','Задача');edit('Contract','Общий контракт · имя метода, поля или маршрут')
+ edit('Decision','Решение и результаты тестирования','area')
+ async function step(op){
+ if(dirty)throw Error('Сначала сохраните настройки проекта')
+ let r=await api(op,{Change:change});report=r.Report
+ change.Revision=op==='preview'?r.Checked:''
+ draw()
+ }
+ let l=box();btn('Найти связи и сохранить',()=>step('scan'),l);btn('Проверить изменения',()=>step('verify'),l);btn('Завершить и записать решение',()=>step('finish'),l)
+ el('h3','Патч одного файла')
+ pick([c.Root,...(c.Related||[])].map(Name=>({Name})),change.Repo,i=>{change.Repo=i;change.Revision=''})
+ edit('File','Относительный путь');edit('Patch','Unified diff с заголовками --- a/путь и +++ b/путь','area')
+ btn('Проверить патч',()=>step('preview'))
+ if(change.Revision)btn('Применить к файлу',()=>{if(change.Revision&&confirm('Записать показанный патч в рабочую копию?'))return step('apply')}).className='primary'
+ el('pre',report)
+ el('h3','Задачи и решения')
+ api('records').then(rows=>{if(tab!==7)return;for(let r of rows){let row=el('article','');el('strong',r.Status+' · '+r.Task,row);el('p',r.Decision,row);btn('Открыть',()=>{change={Repo:0,Task:r.Task,Decision:r.Decision,Contract:r.Contract};report=r.Report;draw()},row)}}).catch(e=>statusEl.textContent=e.message)
+ }else if(tab===6){
+ el('h2','Версии настроек')
+ el('p','Загрузите сохранённую версию, проверьте настройки и нажмите «Сохранить настройки».')
+ api('versions').then(rows=>{if(tab!==6)return;for(let v of rows||[]){let a=el('article','');el('p',new Date(v.Time).toLocaleString()+' · '+v.Config.Root,a);btn('Загрузить в редактор',()=>{c=v.Config;role=team=tab=0;mark();draw()},a)}}).catch(e=>statusEl.textContent=e.message)
+ }else{
+ el('h2','История запусков');api('history').then(rows=>{if(tab!==5)return;if(!rows.length)el('p','Пока нет запусков')
+ for(let j of rows){let a=el('details','');el('summary',new Date(j.Time).toLocaleString()+' · '+j.Team+' · '+j.Task.slice(0,80),a);el('small',j.Root,a);results(j,a);if(j.Retry)btn('Повторить с неудачного этапа',async()=>{if(dirty)throw Error('Сначала сохраните настройки');last=await api('run',{Team:j.Team,Task:j.Task,Retry:j.Time});task=j.Task;team=c.Teams.findIndex(t=>t.Name===j.Team);tab=4;draw()},a)}}).catch(e=>statusEl.textContent=e.message)
+ }
+}
+api('settings').then(v=>{c=v;draw()}).catch(e=>statusEl.textContent=e.message)
+</script></html>

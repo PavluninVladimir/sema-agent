@@ -54,6 +54,7 @@ type tool struct {
 }
 
 type server struct {
+	dev   *studio
 	stops stopRegistry
 	tools []tool
 	pool  *lsp.Pool
@@ -236,6 +237,12 @@ func (s *server) handle(req request, sess *session) *response {
 		}
 		if p.Client == "" && sess != nil {
 			p.Client = sess.client
+		}
+		if s.dev != nil {
+			cfg, e := s.dev.config()
+			if e != nil || (cfg.Ask && !s.dev.allow(p.Client, WorkRoot(p.Path), "Запись заметки в память")) {
+				return fail(-32000, "доступ не разрешён")
+			}
 		}
 		// хуки не видны ни в журнале Сёмы, ни агенту разработки: единственное
 		// место, где видно, что хук вообще пришёл, — журнал демона

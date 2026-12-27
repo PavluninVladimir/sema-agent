@@ -173,8 +173,12 @@ func newFlags(fs *flag.FlagSet) *agentFlags {
 
 func main() {
 	fs := flag.NewFlagSet(os.Args[0], flag.ExitOnError)
+	dev := fs.Bool("development", false, "локальное управление командой разработки")
 	f := newFlags(fs)
 	_ = fs.Parse(os.Args[1:])
+	if *dev {
+		log.Fatal(newStudio(*f.home, nil).serve())
+	}
 	enroll, roleFlag, sema, link := f.enroll, f.role, f.sema, f.link
 	home, hook, who := f.home, f.hook, f.who
 	maxServers, idleMin := f.maxServers, f.idleMin
@@ -404,6 +408,13 @@ func main() {
 	}
 	if hasCap(caps, "память") {
 		srv.tools = append(srv.tools, memoryTools(toSema)...)
+	}
+	if pool != nil {
+		srv.dev = newStudio(*home, toSema)
+		srv.tools = append(srv.tools, srv.dev.contextTool())
+		srv.tools = append(srv.tools, srv.dev.readTools()...)
+		srv.tools = append(srv.tools, srv.dev.decisionTools()...)
+		srv.dev.guard(srv.tools)
 	}
 	// Звонит либо агент, либо Сёма — но не оба. Агент набирает сам
 	// (ноутбук спит, меняет сеть, стоит за роутером), а к шлюзу звонит
