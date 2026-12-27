@@ -19,8 +19,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,8 +39,9 @@ type wire struct {
 }
 
 type fleet struct {
-	home     string
-	linkFlag string // -link из файла службы: адрес провода главной
+	development developmentJournal
+	home        string
+	linkFlag    string // -link из файла службы: адрес провода главной
 	// build — провод к Сёме со всеми обработчиками; run — держать его
 	// (подменяется в тестах)
 	build   func(s semas.Sema) *semalink.Conn
@@ -60,9 +61,6 @@ type fleet struct {
 	synced bool
 	silent map[string]bool // про Сёму без адреса провода уже сказали
 
-	foldersMu  sync.Mutex
-	folders    map[string]string
-	foldersMod time.Time
 }
 
 func newFleet(home, linkFlag string) *fleet {
@@ -163,6 +161,7 @@ func (f *fleet) semasLocked() []semas.Sema {
 
 // Loop — пересмотр каталога раз в полминуты.
 func (f *fleet) Loop(ctx context.Context) {
+	go f.retryDevelopment(ctx)
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
 	for {
@@ -184,24 +183,8 @@ func (f *fleet) conn(key string) *semalink.Conn {
 	return nil
 }
 
-// foldersNow — назначения папок; файл перечитывается, когда изменился
-// (его правят и окно, и человек руками на Linux).
-func (f *fleet) foldersNow() map[string]string {
-	st, err := os.Stat(semas.FoldersPath(f.home))
-	f.foldersMu.Lock()
-	defer f.foldersMu.Unlock()
-	if err != nil {
-		f.folders, f.foldersMod = nil, time.Time{}
-		return nil
-	}
-	if f.folders == nil || !st.ModTime().Equal(f.foldersMod) {
-		f.folders, f.foldersMod = semas.LoadFolders(f.home), st.ModTime()
-	}
-	return f.folders
-}
-
 // Route — ключ Сёмы для вызова: по папке из параметров.
-func (f *fleet) Route(params any) string {
+func (f *fleet) Route(params any) (string, error) {
 	path := ""
 	switch p := params.(type) {
 	case map[string]any:
@@ -213,12 +196,22 @@ func (f *fleet) Route(params any) string {
 		_ = json.Unmarshal(p, &m)
 		path = m.Path
 	}
-	return semas.Route(f.foldersNow(), path)
+	folders, err := semas.ReadFolders(f.home)
+	if err != nil {
+		return "", err
+	}
+	return semas.Route(folders, path), nil
 }
 
 // Call — вызов Сёмы, которой отдана папка вызова (memoryCaller).
 func (f *fleet) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	key := f.Route(params)
+	key, err := f.Route(params)
+	if err != nil {
+		return nil, err
+	}
+	if strings.HasPrefix(key, "dev1:") {
+		return f.developmentCall(ctx, key, method, params)
+	}
 	c := f.conn(key)
 	if c == nil {
 		if key != "" {

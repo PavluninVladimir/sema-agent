@@ -62,7 +62,11 @@ func (s *server) stopConn(folder string) *semalink.Conn {
 	if !ok || !filepath.IsAbs(folder) {
 		return nil
 	}
-	return f.conn(f.Route(map[string]any{"path": folder}))
+	key, err := f.Route(map[string]any{"path": folder})
+	if err != nil {
+		return nil
+	}
+	return f.conn(key)
 }
 
 func (s *server) registerStop(sess *session, folder, op, text string, before *semalink.Conn) {

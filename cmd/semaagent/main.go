@@ -66,7 +66,7 @@ func machineCapabilities(hasDesktop bool) []string {
 	// шлюзовая есть на любой машине: ей не нужен ни рабочий стол, ни
 	// языковые серверы. Роли она всё равно не перепадёт — capabilitiesFor
 	// отсеет её у агента с названной причиной
-	can := []string{"код", "память", canExecutor, CanGateway}
+	can := []string{"код", "память", "обмен", canExecutor, CanGateway}
 	if hasDesktop {
 		can = append(can, "уведомления")
 	}
@@ -175,7 +175,17 @@ func main() {
 	fs := flag.NewFlagSet(os.Args[0], flag.ExitOnError)
 	dev := fs.Bool("development", false, "локальное управление командой разработки")
 	f := newFlags(fs)
+	listRoutes := fs.Bool("development-list", false, "показать отпечатки подключённых Сём и выйти")
+	bind := fs.String("development-project", "", "назначить проекту пару Desk и сервера")
+	deskRoot := fs.String("development-desk", "", "отпечаток локального Desk")
+	serverRoot := fs.String("development-server", "", "отпечаток удалённого Сёмы")
 	_ = fs.Parse(os.Args[1:])
+	if *listRoutes || *bind != "" || *deskRoot != "" || *serverRoot != "" {
+		if err := configureDevelopment(*f.home, *f.link, *listRoutes, *bind, *deskRoot, *serverRoot); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *dev {
 		log.Fatal(newStudio(*f.home, nil).serve())
 	}
@@ -363,6 +373,9 @@ func main() {
 			}
 			c := semalink.New(s.ID, s.Link, sc, string(r), Version, handlers)
 			c.Name = s.Key
+			if hasCap(sc, "обмен") {
+				fl.enableFederation(c, s.ID.Root)
+			}
 			for name, h := range updateHandlers(checker) {
 				c.Handle(name, h)
 			}
