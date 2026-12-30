@@ -165,7 +165,15 @@ func (d *studio) perform(ctx context.Context, c settings, r specialist, task, pr
 			out.Error = "Доступ к коду отклонён"
 			return
 		}
-		code, e := d.find(ctx, c, task, r.Prefix, r.Budget)
+		// Рассчитать долю до отбора карточек, иначе обрезаются пути.
+		count := 1
+		if r.Memory {
+			count++
+		}
+		if r.Previous && prior != "" {
+			count++
+		}
+		code, e := d.findBytes(ctx, c, task, r.Prefix, r.Budget*3/count-len("Код\n"))
 		if e != nil {
 			out.Error = e.Error()
 			return

@@ -212,6 +212,9 @@ func cosine(a, b []float64) float64 {
 	return dot / math.Sqrt(x*y)
 }
 func (d *studio) find(ctx context.Context, c settings, q, prefix string, budget int) (string, error) {
+	return d.findBytes(ctx, c, q, prefix, budget*3)
+}
+func (d *studio) findBytes(ctx context.Context, c settings, q, prefix string, limit int) (string, error) {
 	if strings.TrimSpace(q) == "" {
 		return "", errors.New("задайте вопрос")
 	}
@@ -227,20 +230,22 @@ func (d *studio) find(ctx context.Context, c settings, q, prefix string, budget 
 		}
 		v = vs[0]
 	}
-	type hit struct {
-		p     fragment
-		score float64
-	}
-	var hits []hit
-	names := map[string][]string{}
+	var hits []codeHit
+	names := map[string]string{}
+	var visible []fragment
 	terms := words.FindAllString(strings.ToLower(q), -1)
 	for _, p := range ps {
 		if prefix != "" && p.File != prefix && !strings.HasPrefix(p.File, strings.TrimSuffix(prefix, "/")+"/") {
 			continue
 		}
 		if p.Name != "" {
-			names[p.Name] = append(names[p.Name], fmt.Sprintf("%s:%d", p.File, p.Line))
+			if _, exists := names[p.Name]; exists {
+				names[p.Name] = ""
+			} else {
+				names[p.Name] = fmt.Sprintf("%s:%d", p.File, p.Line)
+			}
 		}
+		visible = append(visible, p)
 		score := cosine(v, p.Vector)
 		path, body := strings.ToLower(p.Name+" "+p.File), strings.ToLower(p.Text)
 		for _, w := range terms {
@@ -253,34 +258,11 @@ func (d *studio) find(ctx context.Context, c settings, q, prefix string, budget 
 			}
 		}
 		if score > 0 {
-			hits = append(hits, hit{p, score})
+			hits = append(hits, codeHit{p, score})
 		}
 	}
 	sort.SliceStable(hits, func(i, j int) bool { return hits[i].score > hits[j].score })
-	var b strings.Builder
-	limit := budget * 3
-	for _, h := range hits {
-		if b.Len() >= limit {
-			break
-		}
-		p := h.p
-		fmt.Fprintf(&b, "\n%s:%d %s\n", p.File, p.Line, p.Name)
-		seen := map[string]bool{}
-		for _, w := range words.FindAllString(p.Text, -1) {
-			if w != p.Name && !seen[w] && len(names[w]) == 1 {
-				fmt.Fprintf(&b, "≈ %s → %s\n", w, names[w][0])
-				seen[w] = true
-				if len(seen) == 4 {
-					break
-				}
-			}
-		}
-		b.WriteString(p.Text)
-	}
-	if b.Len() == 0 {
-		return "Совпадений нет", nil
-	}
-	return clipBytes(b.String(), limit), nil
+	return packCodeContext(visible, hits, names, limit), nil
 }
 func (d *studio) contextTool() tool {
 	return tool{Name: "change_context", Desc: "Контекст доработки по задаче. Поиск по именам и настроенным локальным эмбеддингам. ≈ означает предположительную связь.", Schema: schema(map[string]string{"path": "корень проекта", "task": "задача"}, "path", "task"), Run: func(a map[string]any) (string, error) {
@@ -383,11 +365,13 @@ func (d *studio) readTools() []tool {
 				}
 				return s, e
 			case "change_plan":
-				s, e := d.find(ctx, c, str(a, "task"), "", c.Budget)
+				const plan = "1. Уточнить требования и точки входа.\n2. Сверить предполагаемые связи (≈) через impact.\n3. Проверить затронутые тесты.\n"
+				limit := c.Budget * 3
+				s, e := d.findBytes(ctx, c, str(a, "task"), "", limit-len(plan))
 				if e != nil {
 					return "", e
 				}
-				return clipBytes("1. Уточнить требования и точки входа.\n2. Сверить предполагаемые связи (≈) через impact.\n3. Проверить затронутые тесты.\n"+s, c.Budget*3), nil
+				return clipBytes(plan, limit) + s, nil
 			}
 			ps, e := d.refresh(ctx, c)
 			if e != nil {

@@ -37,6 +37,14 @@ var semaPaths = struct {
 	exact: []string{
 		// оболочка интерфейса: страница, стиль, htmx, работник
 		"/", "/index.html", "/app.js", "/htmx.js", "/style.css", "/fonts.css",
+		// Оболочка PWA и её офлайн-кэш (index.html и sw.js).
+		"/shell.css", "/icon-interface.svg", "/desk_shell.js", "/desk_shell.css",
+		"/agenda_parity.js", "/agenda_parity.css", "/calendar_parity.js", "/calendar_parity.css",
+		"/content_parity.js", "/content_parity.css", "/wiki-editor.js", "/task_quick.js", "/personal_signals.js",
+		"/project_workspace.css", "/workspace.html", "/workspace.js",
+		"/diagram-modules/bpmn/index.html", "/diagram-modules/bpmn/editor.js", "/diagram-modules/bpmn/editor.css",
+		"/diagram-modules/excalidraw/index.html", "/diagram-modules/excalidraw/editor.js", "/diagram-modules/excalidraw/editor.css",
+		"/diagram-modules/swagger/index.html", "/diagram-modules/swagger/editor.js", "/diagram-modules/swagger/editor.css",
 		"/sw.js", "/manifest.webmanifest", "/icon.svg",
 		// значки приложения: iPhone берёт apple-touch-icon и icon-180 для
 		// домашнего экрана, остальные называет manifest — без них значок пустой
@@ -45,12 +53,13 @@ var semaPaths = struct {
 		"/favicon.ico", "/favicon.svg", "/safari-pinned-tab.svg",
 		"/favicon-16x16.png", "/favicon-32x32.png", "/favicon-48x48.png",
 		// значок пуша в строке состояния Android: без него там серый кружок
-		"/icon-badge.png",
+		"/icon-badge.png", "/icon-badge.svg",
 		// вход человека и страницы веб-клиента
 		"/login", "/ui", "/do", "/upload",
 		// ручки, которыми живёт клиент
 		"/api/health", "/api/ui", "/api/ws", "/api/action", "/api/files",
 		"/api/push/key", "/api/push/subscribe", "/api/push/unsubscribe",
+		"/api/pwa/calendar", "/api/pwa/agenda", "/api/tasks/quick", "/api/pwa/wiki/property-type",
 		"/api/webhooks/github-release", // Сёма проверяет подпись публикации
 		// вход Сёмы на чужие серверы MCP: сервер входа скачивает документ
 		// клиента, а браузер человека возвращается с кодом
@@ -67,6 +76,13 @@ var semaPaths = struct {
 		"/share/",     // файл по подписанной ссылке: без входа, доступ даёт подпись
 	},
 }
+
+// Имена шрифтов Excalidraw меняются при обновлении пакета. Сервер
+// отдаёт из этого набора только встроенные файлы и только по GET/HEAD.
+var diagramFontPath = regexp.MustCompile(`^/diagram-modules/excalidraw/fonts/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+\.woff2$`)
+
+// Токен файла встречи — hex SHA-256, который выдаёт календарь.
+var pwaCalendarFilePath = regexp.MustCompile(`^/api/pwa/calendar/file/[A-Za-z0-9_-]+/[a-f0-9]{64}$`)
 
 var telegramBotPath = regexp.MustCompile(`^/api/(webhooks/telegram/[1-9][0-9]*|bots/[1-9][0-9]*/telegram(/send)?)$`)
 
@@ -94,7 +110,7 @@ func Known(p string) bool {
 			return true
 		}
 	}
-	return telegramBotPath.MatchString(p)
+	return telegramBotPath.MatchString(p) || diagramFontPath.MatchString(p) || pwaCalendarFilePath.MatchString(p)
 }
 
 // isLogin — путь входа или церемонии входа: там перебирают, и предел строже.
