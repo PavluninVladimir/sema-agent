@@ -11,8 +11,10 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"os"
@@ -21,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/PavluninVladimir/sema-agent/internal/desk"
 	semalink "github.com/PavluninVladimir/sema-agent/internal/link"
 	"github.com/PavluninVladimir/sema-agent/internal/lsp"
 )
@@ -38,6 +41,9 @@ type response struct {
 	ID      json.RawMessage `json:"id,omitempty"`
 	Result  any             `json:"result,omitempty"`
 	Error   *rpcError       `json:"error,omitempty"`
+
+	codeRead  *codeMeasurement
+	sentBytes int64
 }
 
 type rpcError struct {
@@ -54,18 +60,22 @@ type tool struct {
 }
 
 type server struct {
-	dev   *studio
-	stops stopRegistry
-	tools []tool
-	pool  *lsp.Pool
-	sema  memoryCaller // провод к Сёме; nil — работаем в одиночку
-	mu    sync.Mutex
-	saved savings
-	store string // файл со счётом, чтобы перезапуск не обнулял пользу
+	dev           *studio
+	stops         stopRegistry
+	tools         []tool
+	pool          *lsp.Pool
+	sema          memoryCaller // провод к Сёме; nil — работаем в одиночку
+	mu            sync.Mutex
+	saved         savings
+	store         string // файл со счётом, чтобы перезапуск не обнулял пользу
+	codeStatsFile string
 	// knowledgeWait — сколько карточка ждёт приложение из памяти Сёмы;
 	// ноль — умолчание knowledgeWaitDefault
-	knowledgeWait time.Duration
-	principles    principlesKeeper
+	knowledgeWait    time.Duration
+	principles       principlesKeeper
+	memoryOffLogs    map[[2]string]time.Time
+	memoryAreaAlerts map[[4]string]time.Time
+	memoryAreaNotice func(key, path, client string)
 }
 
 // savings — счёт непрочитанного: без цифр польза не отличается от веры.
@@ -176,7 +186,11 @@ func (s *server) byName(name string) *tool {
 // session — состояние одного разговора: кто на том конце. Для памяти это
 // важно: потребитель ищется по паре «кто спрашивает плюс папка», и Claude
 // Code с Codex в одной папке — разные потребители с разными сессиями.
-type session struct{ client, executor, turn, stop string }
+type session struct {
+	client, executor, turn, stop, openSpecRepo string
+	deskMCPDir                                 string
+	localCodeEdit                              bool
+}
 
 func (s *server) handle(req request, sess *session) *response {
 	ok := func(v any) *response { return &response{JSONRPC: "2.0", ID: req.ID, Result: v} }
@@ -184,6 +198,19 @@ func (s *server) handle(req request, sess *session) *response {
 		return &response{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: code, Message: msg}}
 	}
 	switch req.Method {
+	case desktopFoldersMethod:
+		f, available := s.sema.(*fleet)
+		if !available || s.dev == nil || s.dev.desk == nil {
+			return fail(-32000, "локальное меню агента недоступно")
+		}
+		var payload desktopFoldersInput
+		if len(req.Params) > 1<<20 || json.Unmarshal(req.Params, &payload) != nil {
+			return fail(-32602, "неверный список папок Сёмы на Mac")
+		}
+		if err := f.publishDesktopFolders(s.dev.desk, payload); err != nil {
+			return fail(-32000, err.Error())
+		}
+		return ok(true)
 	case stopMethod:
 		if sess == nil || sess.turn != "" {
 			return ok("")
@@ -224,6 +251,52 @@ func (s *server) handle(req request, sess *session) *response {
 			})
 		}
 		return ok(map[string]any{"tools": list})
+	case studioPermissionMethod:
+		if s.dev == nil || s.dev.menuSocket != "" {
+			return fail(-32000, "меню разрешений недоступно")
+		}
+		var p studioPermissionArgs
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return fail(-32602, "аргументы не разобраны")
+		}
+		client := desk.AnonymousPermissionClient
+		if name := strings.TrimSpace(p.Client); name != "" && name != client {
+			client = "Панель разработки · " + name
+		}
+		ctx, cancel := context.WithDeadline(context.Background(), time.UnixMilli(p.Deadline))
+		defer cancel()
+		if ctx.Err() != nil || !s.dev.allowContext(ctx, client, p.Path, p.Action) {
+			return fail(-32000, "доступ не разрешён")
+		}
+		return ok(true)
+	case codeEditMethod, codeSaveMethod:
+		if s.dev == nil || sess == nil || !sess.localCodeEdit || sess.client != "" {
+			return fail(-32000, "редактирование доступно только через локальный CLI")
+		}
+		var args codeEditArgs
+		if decodeCodeEditJSON(req.Params, &args) != nil {
+			return fail(-32602, "неверные параметры редактирования")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
+		defer cancel()
+		result, err := s.dev.editCode(ctx, args, req.Method == codeSaveMethod)
+		if err != nil {
+			return fail(-32000, err.Error())
+		}
+		return ok(result)
+	case codeProjectMethod:
+		if s.dev == nil {
+			return fail(-32000, "чтение кода недоступно")
+		}
+		var p codeProjectArgs
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return fail(-32602, "аргументы не разобраны")
+		}
+		result, err := s.dev.readCodeProject(context.Background(), p)
+		if err != nil {
+			return fail(-32000, err.Error())
+		}
+		return ok(result)
 	case "memory/note":
 		// заметка в открытую сессию: её шлёт хук после каждого ответа,
 		// инструментом MCP она не была никогда
@@ -235,12 +308,36 @@ func (s *server) handle(req request, sess *session) *response {
 		if err := json.Unmarshal(req.Params, &p); err != nil {
 			return fail(-32602, "аргументы не разобраны")
 		}
-		if p.Client == "" && sess != nil {
+		if err := checkMemoryWrite("note", map[string]any{"path": p.Path, "client": p.Client, "text": p.Text}); err != nil {
+			return fail(-32602, err.Error())
+		}
+		if sess != nil && sess.client != "" {
 			p.Client = sess.client
 		}
+		p.Path = memoryCallRoot(s.sema, p.Path, p.Client)
+		if router, routed := s.sema.(*fleet); routed {
+			route, _, err := router.memoryRoute(p.Path, p.Client)
+			if errors.Is(err, errDefaultMemoryNeedsFolder) {
+				if router.memoryRequests != nil {
+					router.memoryRequests.record(p.Path, p.Client)
+				}
+				return ok(map[string]any{"ok": false, "skipped": "папке не назначена локальная память"})
+			}
+			if err != nil {
+				return fail(-32000, err.Error())
+			}
+			if route == noCodeMemory {
+				return ok(map[string]any{"ok": false, "skipped": "локальный режим", "warning": "Заметка не записана. " + memoryOffNotice})
+			}
+		}
 		if s.dev != nil {
-			cfg, e := s.dev.config()
-			if e != nil || (cfg.Ask && !s.dev.allow(p.Client, WorkRoot(p.Path), "Запись заметки в память")) {
+			client := desk.AnonymousPermissionClient
+			if sess != nil && sess.client != "" {
+				client = sess.client
+			} else if p.Client != "" {
+				client = "Хук · " + p.Client
+			}
+			if err := s.dev.authorize(context.Background(), client, p.Path, "Запись заметки в память"); err != nil {
 				return fail(-32000, "доступ не разрешён")
 			}
 		}
@@ -250,7 +347,7 @@ func (s *server) handle(req request, sess *session) *response {
 			log.Printf("заметка от «%s» в %s не дошла: %v", p.Client, p.Path, err)
 			return fail(-32000, err.Error())
 		}
-		log.Printf("заметка от «%s» в %s: %d знаков", p.Client, WorkRoot(p.Path), len([]rune(p.Text)))
+		log.Printf("заметка от «%s» в %s: %d знаков", p.Client, p.Path, len([]rune(p.Text)))
 		return ok(map[string]any{"ok": true})
 	case "tools/call":
 		var p struct {
@@ -260,9 +357,26 @@ func (s *server) handle(req request, sess *session) *response {
 		if err := json.Unmarshal(req.Params, &p); err != nil {
 			return fail(-32602, "аргументы не разобраны")
 		}
+		if err := checkMemoryWrite(p.Name, p.Args); err != nil {
+			return ok(map[string]any{"content": []map[string]string{{"type": "text", "text": err.Error()}}, "isError": true})
+		}
 		t := s.byName(p.Name)
 		if t == nil {
 			return fail(-32601, "нет такого инструмента: "+p.Name)
+		}
+		if p.Name == projectPasswordToolName {
+			text, err := s.runProjectPasswordTool(sess, p.Args)
+			if err != nil {
+				return ok(map[string]any{"content": []map[string]string{{"type": "text", "text": err.Error()}}, "isError": true})
+			}
+			return ok(map[string]any{"content": []map[string]string{{"type": "text", "text": text}}})
+		}
+		if isPlanTool(p.Name) {
+			text, err := s.runOpenSpecTool(sess, p.Args)
+			if err != nil {
+				return ok(map[string]any{"content": []map[string]string{{"type": "text", "text": err.Error()}}, "isError": true})
+			}
+			return ok(map[string]any{"content": []map[string]string{{"type": "text", "text": text}}})
 		}
 		// память спрашивают от имени того, кто на том конце: области
 		// выданы паре «агент разработки плюс папка», и подменять его
@@ -292,10 +406,22 @@ func (s *server) handle(req request, sess *session) *response {
 			}
 			p.Args["client"] = sess.client
 		}
+		if p.Args == nil {
+			p.Args = map[string]any{}
+		}
+		p.Args[permissionClientKey] = desk.AnonymousPermissionClient
+		if sess != nil && sess.client != "" {
+			p.Args[permissionClientKey] = sess.client
+		}
 		var before *semalink.Conn
 		if p.Name == executorName && sess != nil && sess.stop != "" && str(p.Args, "operation") != "status" {
 			s.stops.clear(sess.turn)
 			before = s.stopConn(str(p.Args, "path"))
+		}
+		var codeRead *codeMeasurement
+		if p.Name == "context" || p.Name == "code_slice" {
+			codeRead = &codeMeasurement{}
+			p.Args[codeMeasurementKey] = codeRead
 		}
 		text, err := t.Run(p.Args)
 		if before != nil && err == nil {
@@ -303,15 +429,30 @@ func (s *server) handle(req request, sess *session) *response {
 		}
 		// старт сессии — повод сверить принципы из CLAUDE.md: файл мог
 		// измениться с прошлого раза. В фоне, хук ждать не должен
-		if p.Name == "memory_session_start" && err == nil {
-			s.principlesMaybe(WorkRoot(str(p.Args, "path")), str(p.Args, "client"))
+		if p.Name == "memory_session_start" {
+			client := str(p.Args, "client")
+			path := memoryCallRoot(s.sema, str(p.Args, "path"), client)
+			_, hook := p.Args[hookArg]
+			var handled bool
+			text, err, handled = s.reportDefaultMemoryStart(path, client, text, err, hook)
+			if !handled && err == nil {
+				s.principlesMaybe(path, client, consentClient(p.Args))
+			}
 		}
 		// обращения к памяти видны в журнале демона: кто, за чем, из какой
 		// папки и чем кончилось — иначе «Codex пользуется памятью» нечем
 		// ни подтвердить, ни опровергнуть
 		if isMemoryTool(p.Name) {
 			who, _ := p.Args["client"].(string)
-			if err != nil {
+			if errors.Is(err, errMemoryOff) {
+				root := WorkRoot(str(p.Args, "path"))
+				if s.logMemoryOff(root, who, time.Now()) {
+					log.Printf("память: %s от «%s» в %s — %s", p.Name, who, root, memoryOffNotice)
+				}
+				if p.Name == "code_knowledge" || p.Name == "memory_recall" {
+					return ok(map[string]any{"content": []map[string]string{{"type": "text", "text": memoryOffNotice}}, "skipped": "local-memory-disabled"})
+				}
+			} else if err != nil {
 				log.Printf("память: %s от «%s» в %v — отказ: %v", p.Name, who, p.Args["path"], err)
 			} else {
 				log.Printf("память: %s от «%s» в %v — %d знаков", p.Name, who, p.Args["path"], len([]rune(text)))
@@ -322,7 +463,9 @@ func (s *server) handle(req request, sess *session) *response {
 				"content": []map[string]any{{"type": "text", "text": err.Error()}}, "isError": true,
 			})
 		}
-		return ok(map[string]any{"content": []map[string]any{{"type": "text", "text": text}}})
+		resp := ok(map[string]any{"content": []map[string]any{{"type": "text", "text": text}}})
+		resp.codeRead, resp.sentBytes = codeRead, int64(len(text))
+		return resp
 	}
 	return fail(-32601, "неизвестный метод "+req.Method)
 }
@@ -331,14 +474,15 @@ func (s *server) handle(req request, sess *session) *response {
 func (s *server) serveStdio(in io.Reader, out io.Writer) {
 	r := bufio.NewReaderSize(in, 1<<20)
 	enc := json.NewEncoder(out)
-	sess := &session{}
+	cwd, _ := os.Getwd()
+	sess := &session{openSpecRepo: openSpecWorkingDirectory(), deskMCPDir: cwd}
 	for {
 		line, err := r.ReadBytes('\n')
 		if len(strings.TrimSpace(string(line))) > 0 {
 			var req request
 			if json.Unmarshal(line, &req) == nil {
 				if resp := s.handle(req, sess); resp != nil {
-					_ = enc.Encode(resp)
+					_ = s.writeResponse(enc, resp)
 				}
 			}
 		}

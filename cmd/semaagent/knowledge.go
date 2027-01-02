@@ -82,7 +82,7 @@ func (s *server) attachKnowledge(c *lsp.Card, path, client string) {
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	raw, err := s.sema.Call(ctx, "память.code_knowledge", map[string]any{
-		"path": WorkRoot(filepath.Dir(path)), "client": client, "repo": repo, "places": places})
+		"path": memoryCallRoot(s.sema, filepath.Dir(path), client), "client": client, "repo": repo, "places": places})
 	var note string
 	switch {
 	case err == nil:
@@ -107,6 +107,11 @@ func (s *server) attachKnowledge(c *lsp.Card, path, client string) {
 			c.WithKnowledge = true
 			return
 		}
+	case errors.Is(err, errMemoryOff):
+		c.Text = strings.TrimRight(c.Text, "\n") + "\n\n" + knowledgeTitle + ": " + memoryOffNotice + "\n"
+		return
+	case errors.Is(err, errDefaultMemoryNeedsFolder):
+		note = "папке ещё не назначена локальная память"
 	case errors.Is(err, semalink.ErrNoLink):
 		note = "память недоступна — связи с Сёмой нет"
 	case errors.Is(err, context.DeadlineExceeded):

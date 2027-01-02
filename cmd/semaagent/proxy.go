@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	semalink "github.com/PavluninVladimir/sema-agent/internal/link"
 	"github.com/PavluninVladimir/sema-agent/internal/update"
 )
 
@@ -81,6 +82,12 @@ func proxyLocal(sock string) {
 	// знакомство запоминаем: демон помнит по соединению, кто спрашивает,
 	// и после переподключения ему надо представиться заново
 	var handshake []byte
+	home := filepath.Dir(sock)
+	localStudio := newStudio(home, nil)
+	localStudio.menuSocket = sock
+	localServer := server{dev: localStudio}
+	cwd, _ := os.Getwd()
+	sess := session{openSpecRepo: openSpecWorkingDirectory(), deskMCPDir: cwd}
 	for {
 		line, err := in.ReadBytes('\n')
 		if len(bytes.TrimSpace(line)) > 0 {
@@ -90,6 +97,21 @@ func proxyLocal(sock string) {
 			if req.Method == "initialize" {
 				line = stopHandshake(line)
 				handshake = append([]byte(nil), bytes.TrimSpace(line)...)
+				localServer.handle(req, &sess)
+			}
+			if (openSpecProxyRequest(req) || projectPasswordRequest(req)) && len(req.ID) > 0 {
+				// Перехватываем только инструмент с папкой процесса обёртки.
+				if localServer.byName(openSpecToolName) == nil {
+					id, found := semalink.Load(home)
+					if roleFromIdentity(id.Role, found) == RoleResident {
+						localServer.tools = []tool{openSpecTool(), zamyselTool(), projectPasswordTool()}
+					}
+				}
+				_ = enc.Encode(localServer.handle(req, &sess))
+				if err != nil {
+					return
+				}
+				continue
 			}
 			resp, aerr := exchange(c, line, len(req.ID) > 0)
 			if aerr != nil {

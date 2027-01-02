@@ -1,22 +1,22 @@
 #!/bin/sh
 # Сборка SemaInstaller.pkg (только на маке: pkgbuild).
 #
-#   deploy/pkg/build.sh <папка агента> <версия> [<папка Sema Desk>] [<выход.pkg>]
+#   deploy/pkg/build.sh <папка агента> <версия> [<папка меню агента>] [<выход.pkg>]
 #
 # Папка агента — выпуск: semaagent-darwin-amd64, semaagent-darwin-arm64 и
-# SHA256SUMS. Папка Sema Desk (необязательно) — sema-desk.zip, SHA256SUMS
+# SHA256SUMS. Папка меню агента (необязательно) — sema-desk.zip, SHA256SUMS
 # выпуска приложения и его номер в sema-desk.version; нет приложения —
-# пакет без него, агент поставит Sema Desk сам.
+# пакет без него, агент установит меню сам.
 #
 # Суммы сверяются здесь и ещё раз — install.sh на машине человека: в
 # пакет кладётся один SHA256SUMS на всё, что в нём лежит.
 #
 # Рядом с пакетом ложится SemaInstaller.txt — что внутри. По нему CI раз в
-# сутки решает, не пора ли пересобрать пакет с новым Sema Desk.
+# сутки решает, не пора ли пересобрать пакет с новой версией меню агента.
 set -eu
 
 [ $# -ge 2 ] || {
-	echo "использование: $0 <папка агента> <версия> [<папка Sema Desk>] [<выход.pkg>]" >&2
+	echo "использование: $0 <папка агента> <версия> [<папка меню агента>] [<выход.pkg>]" >&2
 	exit 2
 }
 dist=$1
@@ -75,11 +75,11 @@ if [ -n "$desk" ] && [ -f "$desk/sema-desk.version" ]; then
 fi
 {
 	printf 'агент %s\n' "$version"
-	printf 'Sema Desk %s\n' "${desk_tag:-нет}"
+	printf 'Меню агента %s\n' "${desk_tag:-нет}"
 	if [ -n "$desk_v" ]; then
 		echo "приложение в пакете: да"
 	else
 		echo "приложение в пакете: нет — агент поставит его сам"
 	fi
 } >"$(dirname "$out")/SemaInstaller.txt"
-echo "собрано: $out (агент $version, Sema Desk ${desk_v:-не в пакете})"
+echo "собрано: $out (Сёма Агент $version, меню агента ${desk_v:-не в пакете})"

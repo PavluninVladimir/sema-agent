@@ -8,6 +8,7 @@ package main
 // Code и у Codex): одно место, один тест.
 
 import (
+	"github.com/PavluninVladimir/sema-agent/internal/semas"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +19,8 @@ import (
 // Зонтик из нескольких репозиториев (у нас это server, app и agent под
 // общим CLAUDE.md) — один проект, а не три: если у родителя лежит
 // CLAUDE.md и сам он не под git, память привязывается к нему.
+var codeHome = defaultHome()
+
 func WorkRoot(dir string) string {
 	if dir == "" {
 		if wd, err := os.Getwd(); err == nil {
@@ -27,13 +30,19 @@ func WorkRoot(dir string) string {
 	if dir == "" {
 		return ""
 	}
+	if info, err := os.Stat(dir); err == nil && !info.IsDir() {
+		dir = filepath.Dir(dir)
+	}
 	root := gitRoot(dir)
 	if root == "" {
 		root = dir
 	}
 	parent := filepath.Dir(root)
 	if parent != root && hasFile(parent, "CLAUDE.md") && !hasDir(parent, ".git") {
-		root = parent
+		// An explicit per-repository choice takes priority over an umbrella.
+		if folders, err := semas.ReadFolders(codeHome); err == nil && folders[root] == "" {
+			root = parent
+		}
 	}
 	return root
 }

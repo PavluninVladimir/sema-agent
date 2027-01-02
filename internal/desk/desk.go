@@ -2,7 +2,7 @@
 // уведомления Сёмы.
 //
 // Значок и настоящее уведомление — это Cocoa, а агент написан на Go без
-// cgo. Поэтому рисует приложение Sema Desk: маленький бандл с LSUIElement
+// cgo. Поэтому рисует Меню агента: маленький бандл с LSUIElement
 // (нет значка в Dock), который агент берёт готовым из выпуска
 // (app.go), держит своим потомком и сам обновляет. Общение — строки JSON
 // по трубе (PROTOCOL.md в sema-desk): вниз состояние и уведомления, вверх
@@ -44,7 +44,11 @@ type Card struct {
 
 // Desk — рабочий стол машины: значок, меню и уведомления.
 type Desk struct {
-	home string
+	folderRoutes       map[string]string
+	desktopFolderKey   string
+	desktopFolderRoute func(string) (string, error)
+	desktopFolders     []DesktopFolder
+	home               string
 	// что делать по нажатию: открыть экран Сёмы, перезвонить, выйти
 	open      func(screen string)
 	reconnect func()
@@ -72,6 +76,10 @@ type Desk struct {
 	// нумерация, и номера двух Сём совпадали бы
 	seq     int64
 	actions Actions
+
+	permissions     *permissionStore
+	permissionOnce  sync.Once
+	permissionQueue chan struct{}
 }
 
 // appProtocol — номер разговора с приложением, который понимает агент.
@@ -107,6 +115,11 @@ type state struct {
 	Semas   []SemaView   `json:"сёмы"`
 	Folders []FolderView `json:"папки"`
 	Adding  *AddView     `json:"подключение,omitempty"`
+
+	MemoryFolderProfiles bool             `json:"memory_folder_profiles,omitempty"`
+	MemoryRequests       []MemoryRequest  `json:"memory_requests"`
+	PermissionRequests   []permissionView `json:"permission_requests"`
+	PermissionGrants     []permissionView `json:"permission_grants"`
 }
 
 type shown struct {
@@ -120,8 +133,9 @@ func New(home string, open func(screen string), reconnect func()) *Desk {
 	p := loadPrefs(home)
 	return &Desk{home: home, open: open, reconnect: reconnect, apps: newApps(home),
 		logPath: filepath.Join(home, "agent.log"), prefs: p,
+		permissions: newPermissionStore(home), permissionQueue: make(chan struct{}, 1),
 		waiting: map[int64]chan shown{}, state: state{Kind: "состояние", AppAuto: p.AppAuto,
-			Semas: []SemaView{}, Folders: []FolderView{}}}
+			Semas: []SemaView{}, Folders: []FolderView{}, MemoryRequests: []MemoryRequest{}}}
 }
 
 // Start — поднять помощника и следить за выпусками приложения. Отдельно
@@ -168,6 +182,9 @@ func (d *Desk) restartHelper() {
 	d.mu.Unlock()
 	if cmd == nil || cmd.Process == nil {
 		return
+	}
+	if d.permissions != nil {
+		d.permissions.setOnline(false)
 	}
 	if pipe != nil {
 		_ = pipe.Close()
@@ -317,6 +334,10 @@ func (d *Desk) push() {
 
 // write — строка помощнику. Зовётся под замком.
 func (d *Desk) write(v any) error {
+	if snapshot, ok := v.(state); ok && d.permissions != nil {
+		snapshot.PermissionRequests, snapshot.PermissionGrants = d.permissions.views()
+		v = snapshot
+	}
 	body, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -393,6 +414,9 @@ func (d *Desk) runHelper() error {
 	for sc.Scan() {
 		d.fromHelper(sc.Bytes())
 	}
+	if d.permissions != nil {
+		d.permissions.setOnline(false)
+	}
 	err = cmd.Wait()
 	d.mu.Lock()
 	d.helper, d.in, d.cmd, d.pipe, d.version = false, nil, nil, nil, ""
@@ -410,29 +434,39 @@ func (d *Desk) runHelper() error {
 // fromHelper — что помощник говорит наверх: показал или нет, нажали на
 // уведомление, выбрали пункт меню.
 func (d *Desk) fromHelper(line []byte) {
+	if d.fromMemoryRequestHelper(line) || d.fromPermissionHelper(line) {
+		return
+	}
 	var msg struct {
-		Kind   string `json:"вид"`
-		ID     int64  `json:"id"`
-		OK     bool   `json:"ок"`
-		Why    string `json:"почему"`
-		Screen string `json:"экран"`
-		What   string `json:"что"`
-		Ver    string `json:"версия"`
-		Proto  int    `json:"протокол"`
-		After  *int64 `json:"после"`
-		Limit  int    `json:"сколько"`
+		Kind        string `json:"вид"`
+		ID          int64  `json:"id"`
+		OK          bool   `json:"ок"`
+		Why         string `json:"почему"`
+		Screen      string `json:"экран"`
+		What        string `json:"что"`
+		Ver         string `json:"версия"`
+		Proto       int    `json:"протокол"`
+		Permissions bool   `json:"permissions"`
+		After       *int64 `json:"после"`
+		Limit       int    `json:"сколько"`
 		// AppAuto — «Обновлять само» из окна настроек
 		AppAuto *bool `json:"приложение_само"`
 		// несколько Сём: чья запись или пункт, подключение и папки
-		Sema     string `json:"сёма"`
-		Key      string `json:"ключ"`
-		Addr     string `json:"адрес"`
-		Code     string `json:"код"`
-		LinkAddr string `json:"провод"`
-		Path     string `json:"путь"`
+		Sema          *string   `json:"сёма"`
+		Key           string    `json:"ключ"`
+		Addr          string    `json:"адрес"`
+		Code          string    `json:"код"`
+		LinkAddr      string    `json:"провод"`
+		Path          string    `json:"путь"`
+		Profiles      *[]string `json:"профили"`
+		HistoryImport *bool     `json:"импорт_истории"`
 	}
 	if err := json.Unmarshal(line, &msg); err != nil {
 		return
+	}
+	sema := ""
+	if msg.Sema != nil {
+		sema = *msg.Sema
 	}
 	switch msg.Kind {
 	case "журнал?":
@@ -445,6 +479,10 @@ func (d *Desk) fromHelper(line []byte) {
 		d.mu.Lock()
 		d.version = msg.Ver
 		d.mu.Unlock()
+		if d.permissions != nil {
+			d.permissions.setOnline(msg.Permissions && msg.Proto == appProtocol)
+			d.pushPermissions()
+		}
 		log.Printf("приложение %s на связи (протокол %d)", msg.Ver, msg.Proto)
 		if msg.Proto > appProtocol {
 			log.Printf("приложение говорит протоколом %d, агент знает %d — новое он пропустит; обновите агента",
@@ -463,7 +501,7 @@ func (d *Desk) fromHelper(line []byte) {
 		open := d.actions.Open
 		d.mu.Unlock()
 		if open != nil {
-			open(msg.Sema, msg.Screen)
+			open(sema, msg.Screen)
 		} else if d.open != nil {
 			d.open(msg.Screen)
 		}
@@ -472,7 +510,13 @@ func (d *Desk) fromHelper(line []byte) {
 	case "убрать сёму":
 		go d.removeSema(msg.Key)
 	case "папка":
-		go d.setFolder(msg.Path, msg.Sema)
+		if msg.Sema != nil && msg.Profiles == nil && msg.HistoryImport == nil {
+			go d.setFolder(msg.Path, sema)
+		}
+	case "профили папки":
+		if msg.Profiles != nil && msg.Sema == nil {
+			go d.setFolderProfiles(msg.Path, *msg.Profiles, msg.HistoryImport)
+		}
 	case "настройка":
 		if msg.AppAuto != nil {
 			d.setAppAuto(*msg.AppAuto)
@@ -484,7 +528,7 @@ func (d *Desk) fromHelper(line []byte) {
 			again := d.actions.Reconnect
 			d.mu.Unlock()
 			if again != nil {
-				again(msg.Sema)
+				again(sema)
 			} else if d.reconnect != nil {
 				d.reconnect()
 			}

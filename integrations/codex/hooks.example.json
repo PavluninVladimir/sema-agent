@@ -1,21 +1,12 @@
 {
   "hooks": {
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/repo/sema-agent/integrations/codex/session-start.sh"
-          }
-        ]
-      }
-    ],
     "UserPromptSubmit": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/repo/sema-agent/integrations/codex/note-user.sh"
+            "command": "$HOME/repo/semaagent/integrations/codex/memory-gate.sh",
+            "timeout": 30
           }
         ]
       }
@@ -25,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/repo/sema-agent/integrations/codex/note-agent.sh"
+            "command": "$HOME/repo/semaagent/integrations/codex/note-agent.sh"
           }
         ]
       }
@@ -35,7 +26,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/repo/sema-agent/integrations/codex/session-end.sh"
+            "command": "$HOME/repo/semaagent/integrations/codex/session-end.sh"
           }
         ]
       }

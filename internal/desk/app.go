@@ -121,9 +121,9 @@ func (a *apps) Binary(ctx context.Context) (string, error) {
 	return appBinary(a.appPath()), nil
 }
 
-// legacyOr — Sema Desk не поставился (выпуска ещё нет, сети нет), а
+// legacyOr — меню агента не установилось (выпуска ещё нет, сети нет), а
 // прежнее приложение SemaMac.app лежит на месте: пусть работает оно, чем
-// никакого значка. Уберётся само после установки Sema Desk.
+// никакого значка. Уберётся само после установки меню агента.
 func (a *apps) legacyOr(err error) (string, error) {
 	old := filepath.Join(a.tools(), "SemaMac.app", "Contents", "MacOS", "semadesk")
 	if _, serr := os.Stat(old); serr == nil {

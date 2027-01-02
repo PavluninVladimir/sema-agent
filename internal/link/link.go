@@ -33,7 +33,7 @@ import (
 // Identity — то, чем агент доказывает, что он это он.
 type Identity struct {
 	Name string
-	// Role — роль агента (агент / шлюз). Живёт рядом с
+	// Role — роль агента (Устройство / Шлюз). Живёт рядом с
 	// удостоверением, а не в самом сертификате: сертификат перевыпускается
 	// по сроку, и завязывать на него разрешение нельзя (design.md,
 	// решение 1). Пусто — старое удостоверение, заведённое до ролей; по
@@ -81,6 +81,9 @@ func Save(dir string, id Identity) error {
 // (человек выбрал её при выдаче кода), Сёма вправе вернуть в ответе —
 // тогда она главнее запрошенной: код выдавал он, а не эта машина.
 func Enroll(semaURL, code, role string, can []string) (Identity, error) {
+	return EnrollWithClient(&http.Client{Timeout: 30 * time.Second}, semaURL, code, role, can)
+}
+func EnrollWithClient(client *http.Client, semaURL, code, role string, can []string) (Identity, error) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return Identity{}, err
@@ -94,7 +97,7 @@ func Enroll(semaURL, code, role string, can []string) (Identity, error) {
 		return Identity{}, err
 	}
 	body, _ := json.Marshal(map[string]any{"code": code, "pub": pubDER, "can": can, "role": role})
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Post(
+	resp, err := client.Post(
 		strings.TrimSuffix(semaURL, "/")+"/api/agents/enroll", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return Identity{}, err

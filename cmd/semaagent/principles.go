@@ -292,7 +292,7 @@ type principlesKeeper struct {
 const refusedRetry = time.Hour
 
 // areaRefused — Сёма отказал потому, что область памяти не выдана (текст
-// отказа — engine.errMemoryDenied у Сёмы; его же узнаёт журнал Sema Desk и
+// отказа — engine.errMemoryDenied у Сёмы; его же узнаёт журнал меню агента и
 // ставит кнопку «Выдать области памяти»).
 func areaRefused(err error) bool {
 	low := strings.ToLower(err.Error())
@@ -302,7 +302,7 @@ func areaRefused(err error) bool {
 // principlesMaybe — разобрать CLAUDE.md корня работы и отправить Сёме,
 // если файл изменился с прошлого раза. В фоне: хук старта сессии ждать
 // этого не должен.
-func (s *server) principlesMaybe(root, client string) {
+func (s *server) principlesMaybe(root, client, permissionClient string) {
 	if s.sema == nil || root == "" {
 		return
 	}
@@ -325,7 +325,14 @@ func (s *server) principlesMaybe(root, client string) {
 	}
 	s.principles.seen[file] = st.ModTime()
 	s.principles.mu.Unlock()
-	go s.sendPrinciples(root, file, client)
+	go func() {
+		if s.dev != nil {
+			if err := s.dev.authorize(context.Background(), permissionClient, root, "Запись принципов проекта в память"); err != nil {
+				return
+			}
+		}
+		s.sendPrinciples(root, file, client)
+	}()
 }
 
 func (s *server) sendPrinciples(root, file, client string) {

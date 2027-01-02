@@ -14,8 +14,9 @@ import (
 
 const foldersName = "folders.json"
 
-type foldersFile struct {
-	Map map[string]string `json:"папки"`
+type FolderSettings struct {
+	Map     map[string]string `json:"папки"`
+	History map[string]string `json:"импорт_истории,omitempty"`
 }
 
 // FoldersPath — где лежат назначения.
@@ -30,34 +31,59 @@ func LoadFolders(home string) map[string]string {
 // ReadFolders отличает чистую установку от повреждённого назначения.
 // При ошибке нельзя молча отправить рабочие данные главному Сёме.
 func ReadFolders(home string) (map[string]string, error) {
+	f, err := ReadFolderSettings(home)
+	return f.Map, err
+}
+
+// ReadFolderSettings returns folder routes and their separately confirmed
+// imports from a single snapshot.
+func ReadFolderSettings(home string) (FolderSettings, error) {
 	raw, err := os.ReadFile(FoldersPath(home))
 	if os.IsNotExist(err) {
-		return map[string]string{}, nil
+		return FolderSettings{Map: map[string]string{}}, nil
 	}
 	if err != nil {
-		return nil, err
+		return FolderSettings{}, err
 	}
-	var f foldersFile
+	var f FolderSettings
 	if json.Unmarshal(raw, &f) != nil || f.Map == nil {
-		return nil, errors.New("не удалось прочитать назначения папок")
+		return FolderSettings{}, errors.New("не удалось прочитать назначения папок")
 	}
-	return f.Map, nil
+	return f, nil
 }
 
 // SetFolder — назначить папке Сёму; пустой ключ снимает назначение
 // (память папки снова идёт в главную).
 func SetFolder(home, path, key string) error {
+	return SetFolderHistory(home, path, key, nil)
+}
+
+// SetFolderHistory changes a route and its history consent as one disk update.
+// Consent is tied to the exact route and is cleared by a change of route.
+func SetFolderHistory(home, path, key string, enabled *bool) error {
 	path = cleanPath(path)
-	m, err := ReadFolders(home)
+	f, err := ReadFolderSettings(home)
 	if err != nil {
 		return err
 	}
-	if key == "" {
-		delete(m, path)
-	} else {
-		m[path] = key
+	if f.Map[path] != key || enabled != nil && !*enabled {
+		delete(f.History, path)
 	}
-	body, err := json.MarshalIndent(foldersFile{Map: m}, "", "  ")
+	if enabled != nil && *enabled {
+		if len(CodeProfiles(key)) == 0 || !filepath.IsAbs(path) {
+			return errors.New("для импорта истории укажите главную Сёму и рабочую папку")
+		}
+		if f.History == nil {
+			f.History = make(map[string]string)
+		}
+		f.History[path] = key
+	}
+	if key == "" {
+		delete(f.Map, path)
+	} else {
+		f.Map[path] = key
+	}
+	body, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return err
 	}

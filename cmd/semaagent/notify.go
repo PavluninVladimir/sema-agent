@@ -283,7 +283,11 @@ func (n *notifier) learnAddress(key string, conn *semalink.Conn) {
 func (n *notifier) semasChanged(list []semas.Sema) {
 	infos := make([]desk.SemaInfo, 0, len(list))
 	for _, s := range list {
-		infos = append(infos, desk.SemaInfo{Key: s.Key, Name: s.Name(), Addr: s.Addr, Agent: s.ID.Name})
+		var desktopAgentLink string
+		if s.ID.Name == "Mac-Desktop" && s.Addr == "http://"+s.Conf.Link {
+			desktopAgentLink = s.Conf.Link
+		}
+		infos = append(infos, desk.SemaInfo{DesktopAgentLink: desktopAgentLink, Desktop: desktopAgentLink != "", Profile: profileID(s), Key: s.Key, Name: s.Name(), Addr: s.Addr, Agent: s.ID.Name})
 	}
 	n.desk.SetSemas(infos)
 }

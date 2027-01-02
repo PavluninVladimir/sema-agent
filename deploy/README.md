@@ -11,7 +11,7 @@
 |---|---|
 | `semaagent.service` | Linux, служба системы от своего пользователя: VPS, машина сборки — там, где человек не один |
 | `install.sh` | служба человека на маке (launchd) и Linux (`systemctl --user`): скачивает выпуск, сверяет суммы, пишет службу. Тот же файл лежит в каждом выпуске |
-| `pkg/` | `SemaInstaller.pkg`: тот же `install.sh` с бинарниками и Sema Desk внутри |
+| `pkg/` | `SemaInstaller.pkg`: тот же `install.sh` с бинарниками и меню агента внутри |
 | `semaagent-update.path`, `.service` | установщик обновлений системной службы агента: будится просьбой, работает от root |
 | `semaagent-gate-update.path`, `.service` | то же для шлюза |
 | `install-mac.sh` | сборка из исходников и установка через `install.sh --from` |
@@ -47,7 +47,7 @@ sh deploy/install.sh --from dist
 `~/.config/systemd/user/semaagent.service` на Linux. Служба запускает
 агента с `-daemon` (без Сёмы он живёт и ждёт подключения) и `-update-via`.
 Метка и `-link` прежней службы сохраняются. Подключить Сёму потом — окно
-Sema Desk на маке или `semaagent -enroll <код> -sema <адрес> -add`.
+Меню агента на Mac или `semaagent -enroll <код> -sema <адрес> -add`.
 
 На Linux служба живёт, пока человек в системе; чтобы и без входа —
 `sudo loginctl enable-linger $USER` (сценарий напомнит). Нет сеанса
@@ -55,7 +55,7 @@ Sema Desk на маке или `semaagent -enroll <код> -sema <адрес> -a
 запустить службу сценарий попросит руками.
 
 Пакет `SemaInstaller.pkg` (`pkg/build.sh`) кладёт тот же `install.sh` с
-бинарниками и Sema Desk в `/Library/Application Support/SemaAgent`, а
+бинарниками и меню агента в `/Library/Application Support/SemaAgent`, а
 `postinstall` запускает его от имени вошедшего человека в его сеансе
 launchd (`launchctl asuser`). Журнал установки пакета —
 `/var/log/install.log`.

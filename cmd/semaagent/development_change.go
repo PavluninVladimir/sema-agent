@@ -265,7 +265,7 @@ func (d *studio) decisionTools() []tool {
 			if q == "" || c.Root == "" || str(a, "path") != c.Root {
 				return "", errors.New("проверьте проект и задачу")
 			}
-			if !d.allow(str(a, "client"), c.Root, "Чтение памяти решений и связанных проектов") {
+			if !d.allow(consentClient(a), c.Root, "Чтение памяти решений и связанных проектов") {
 				return "", errors.New("доступ отклонён")
 			}
 			rows, e := d.records(c)

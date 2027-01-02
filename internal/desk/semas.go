@@ -12,18 +12,23 @@ import (
 	"log"
 	"sort"
 	"time"
+
+	"github.com/PavluninVladimir/sema-agent/internal/semas"
 )
 
 // SemaView — одна Сёма в окне.
 type SemaView struct {
-	Key   string `json:"ключ"`
-	Name  string `json:"имя"`
-	Addr  string `json:"адрес,omitempty"`
-	Link  bool   `json:"связь"`
-	Since string `json:"с,omitempty"`
-	Err   string `json:"ошибка,omitempty"`
-	Wait  int    `json:"ждут"`
-	Main  bool   `json:"главная"`
+	DesktopAgentLink string `json:"desktop_agent_link,omitempty"`
+	Desktop          bool   `json:"desktop,omitempty"`
+	Profile          string `json:"профиль,omitempty"`
+	Key              string `json:"ключ"`
+	Name             string `json:"имя"`
+	Addr             string `json:"адрес,omitempty"`
+	Link             bool   `json:"связь"`
+	Since            string `json:"с,omitempty"`
+	Err              string `json:"ошибка,omitempty"`
+	Wait             int    `json:"ждут"`
+	Main             bool   `json:"главная"`
 	// Agent — как этот агент назван у той Сёмы: экран агента там
 	// (settings:agents@<имя>) — место, где выбирают, как он обновляется
 	Agent string `json:"агент_имя,omitempty"`
@@ -34,13 +39,19 @@ type SemaView struct {
 
 // SemaInfo — что известно о Сёме без провода: из каталога агента.
 type SemaInfo struct {
-	Key, Name, Addr, Agent string
+	DesktopAgentLink                string
+	Desktop                         bool
+	Key, Name, Addr, Agent, Profile string
 }
 
 // FolderView — папка, память которой идёт в названную Сёму.
 type FolderView struct {
-	Path string `json:"путь"`
-	Sema string `json:"сёма"`
+	Path          string   `json:"путь"`
+	Sema          string   `json:"сёма"`
+	Profiles      []string `json:"профили,omitempty"`
+	HistoryImport bool     `json:"импорт_истории"`
+	Name          string   `json:"название,omitempty"`
+	Inherited     bool     `json:"наследуется,omitempty"`
 }
 
 // AddView — как идёт подключение Сёмы из окна.
@@ -55,16 +66,20 @@ type Actions struct {
 	Open      func(key, screen string)
 	Reconnect func(key string)
 	// Add — подключить Сёму по адресу и коду; отвечает, как её назвать
-	Add    func(addr, code, link string) (string, error)
-	Remove func(key string) error
-	Folder func(path, key string) error
+	Add                   func(addr, code, link string) (string, error)
+	Remove                func(key string) error
+	Folder                func(path, key string) error
+	FolderHistory         func(path, key string, history *bool) error
+	MemoryRequestDecision func(id, decision string) error
 }
 
 // SetActions — подключить ответы на просьбы окна про Сёмы.
 func (d *Desk) SetActions(a Actions) {
 	d.mu.Lock()
 	d.actions = a
+	d.state.MemoryFolderProfiles = a.FolderHistory != nil
 	d.mu.Unlock()
+	d.push()
 }
 
 // SetSemas — состав подключённых Сём; связь и счётчики тех, что были,
@@ -78,6 +93,9 @@ func (d *Desk) SetSemas(list []SemaInfo) {
 	views := make([]SemaView, 0, len(list))
 	for _, s := range list {
 		v := old[s.Key]
+		v.Profile = s.Profile
+		v.Desktop = s.Desktop
+		v.DesktopAgentLink = s.DesktopAgentLink
 		v.Key, v.Name, v.Main, v.Agent = s.Key, s.Name, s.Key == "", s.Agent
 		if s.Addr != "" && v.Addr == "" {
 			v.Addr = s.Addr
@@ -86,6 +104,19 @@ func (d *Desk) SetSemas(list []SemaInfo) {
 	}
 	sort.SliceStable(views, func(i, j int) bool { return views[i].Main && !views[j].Main })
 	d.state.Semas = views
+	if d.desktopFolderKey != "" {
+		found := false
+		for _, peer := range views {
+			if peer.Desktop && peer.Key == d.desktopFolderKey {
+				found = true
+				break
+			}
+		}
+		if !found {
+			d.desktopFolderKey, d.desktopFolders, d.desktopFolderRoute = "", nil, nil
+		}
+	}
+	d.updateFoldersLocked()
 	d.syncTopLocked()
 	d.mu.Unlock()
 	d.push()
@@ -140,23 +171,75 @@ func (d *Desk) SemaAddr(key string) string {
 
 // SetFolders — назначения папок для окна.
 func (d *Desk) SetFolders(m map[string]string) {
-	list := make([]FolderView, 0, len(m))
-	for p, k := range m {
-		list = append(list, FolderView{Path: p, Sema: k})
-	}
-	sort.Slice(list, func(i, j int) bool { return list[i].Path < list[j].Path })
 	d.mu.Lock()
-	d.state.Folders = list
+	d.folderRoutes = m
+	d.updateFoldersLocked()
 	d.mu.Unlock()
 	d.push()
+}
+
+type DesktopFolder struct {
+	Path string `json:"path"`
+	Name string `json:"name"`
+}
+
+// SetDesktopFolders заменяет снимок активного пространства в меню.
+func (d *Desk) SetDesktopFolders(key string, folders []DesktopFolder, route func(string) (string, error)) {
+	d.mu.Lock()
+	d.desktopFolderKey, d.desktopFolders, d.desktopFolderRoute = key, folders, route
+	d.updateFoldersLocked()
+	d.mu.Unlock()
+	d.push()
+}
+
+func (d *Desk) updateFoldersLocked() {
+	byPath := make(map[string]FolderView, len(d.folderRoutes)+len(d.desktopFolders))
+	settings, _ := semas.ReadFolderSettings(d.home)
+	for path, route := range d.folderRoutes {
+		byPath[path] = FolderView{Path: path, Sema: route, Profiles: semas.CodeProfiles(route), HistoryImport: route != "" && settings.History[path] == route}
+	}
+
+	for _, peer := range d.state.Semas {
+		if d.desktopFolderKey == "" || d.desktopFolderKey != peer.Key || !peer.Desktop || !peer.Link {
+			continue
+		}
+		for _, folder := range d.desktopFolders {
+			_, explicit := d.folderRoutes[folder.Path]
+			route := semas.Route(d.folderRoutes, folder.Path)
+			if d.desktopFolderRoute != nil {
+				effective, err := d.desktopFolderRoute(folder.Path)
+				if err != nil {
+					route = "unavailable"
+				} else {
+					route = effective
+				}
+			}
+			byPath[folder.Path] = FolderView{
+				Path: folder.Path, Name: folder.Name,
+				Sema: route, Profiles: semas.CodeProfiles(route), Inherited: !explicit,
+				HistoryImport: explicit && route != "" && settings.History[folder.Path] == route,
+			}
+		}
+		break
+	}
+
+	list := make([]FolderView, 0, len(byPath))
+	for _, folder := range byPath {
+		list = append(list, folder)
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Path < list[j].Path })
+	d.state.Folders = list
 }
 
 func (d *Desk) editSema(key string, f func(*SemaView)) {
 	d.mu.Lock()
 	found := false
+	refreshFolders := false
 	for i := range d.state.Semas {
 		if d.state.Semas[i].Key == key {
+			wasUp := d.state.Semas[i].Link
 			f(&d.state.Semas[i])
+			refreshFolders = key == d.desktopFolderKey && wasUp != d.state.Semas[i].Link
 			found = true
 			break
 		}
@@ -166,6 +249,9 @@ func (d *Desk) editSema(key string, f func(*SemaView)) {
 		v := SemaView{Key: key, Name: key, Main: key == ""}
 		f(&v)
 		d.state.Semas = append(d.state.Semas, v)
+	}
+	if refreshFolders {
+		d.updateFoldersLocked()
 	}
 	d.syncTopLocked()
 	d.mu.Unlock()
@@ -224,6 +310,25 @@ func (d *Desk) removeSema(key string) {
 		d.state.Adding = &AddView{Err: err.Error()}
 		d.mu.Unlock()
 		d.push()
+	}
+}
+
+func (d *Desk) setFolderProfiles(path string, ids []string, history *bool) {
+	if path == "" {
+		return
+	}
+	key, err := semas.CodeProfileRoute(ids)
+	if err != nil {
+		log.Printf("память: папку %s не назначить: %v", path, err)
+		return
+	}
+	d.mu.Lock()
+	save := d.actions.FolderHistory
+	d.mu.Unlock()
+	if save != nil {
+		if err := save(path, key, history); err != nil {
+			log.Printf("память: папку %s не назначить: %v", path, err)
+		}
 	}
 }
 

@@ -80,7 +80,7 @@ func (s *server) serveLocal(l net.Listener) {
 			defer c.Close()
 			r := bufio.NewReaderSize(c, 1<<20)
 			enc := json.NewEncoder(c)
-			sess := &session{}
+			sess := &session{localCodeEdit: true}
 			defer func() { s.stops.clear(sess.turn) }()
 			for {
 				line, err := r.ReadBytes('\n')
@@ -88,7 +88,7 @@ func (s *server) serveLocal(l net.Listener) {
 					var req request
 					if json.Unmarshal(line, &req) == nil {
 						if resp := s.handle(req, sess); resp != nil {
-							if enc.Encode(resp) != nil {
+							if s.writeResponse(enc, resp) != nil {
 								return
 							}
 						}
@@ -152,7 +152,13 @@ func (c *localClient) Close() { _ = c.conn.Close() }
 func (c *localClient) ask(req any) (*response, error) {
 	// ответ памяти идёт по проводу к Сёме, поэтому срок здесь щедрее
 	// самого разговора с ней, но конечный
-	_ = c.conn.SetDeadline(time.Now().Add(3 * time.Minute))
+	return c.askWithin(req, 3*time.Minute)
+}
+
+func (c *localClient) askWithin(req any, wait time.Duration) (*response, error) {
+	if err := c.conn.SetDeadline(time.Now().Add(wait)); err != nil {
+		return nil, err
+	}
 	defer c.conn.SetDeadline(time.Time{})
 	if err := c.enc.Encode(req); err != nil {
 		return nil, err

@@ -175,7 +175,7 @@ func TestPrinciplesRefusedOnceQuietly(t *testing.T) {
 		t.Fatal("у строки нет кнопки «Выдать области памяти»")
 	}
 	before := sema.calls
-	s.principlesMaybe(root, "Claude Code")
+	s.principlesMaybe(root, "Claude Code", "Claude Code")
 	time.Sleep(50 * time.Millisecond)
 	if sema.calls != before {
 		t.Fatal("после отказа Сёма спрошена снова на следующем старте сессии")

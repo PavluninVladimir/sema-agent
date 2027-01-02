@@ -1,4 +1,4 @@
-// Сёма-агент. У экземпляра одна роль — агент или шлюз
+// Сёма-агент. У экземпляра одна роль — Устройство или Шлюз
 // (role.go), они не совмещаются: агент читает репозитории человека,
 // шлюз смотрит в интернет, и в одном теле это разные полномочия.
 //
@@ -73,7 +73,7 @@ func machineCapabilities(hasDesktop bool) []string {
 	return can
 }
 
-// reportDesktop — значок в строке меню, приложение Sema Desk и osascript
+// reportDesktop — Меню агента и osascript
 // есть только на маке: это Cocoa. На Linux их нет, и агент говорит об этом
 // вслух один раз при старте, а не падает и не молчит — обещать Сёме
 // доставку, которой не будет, хуже, чем её не обещать. Тегов сборки для
@@ -140,7 +140,7 @@ type agentFlags struct {
 func newFlags(fs *flag.FlagSet) *agentFlags {
 	return &agentFlags{
 		enroll: fs.String("enroll", "", "одноразовый код приглашения от Сёмы: получить удостоверение и выйти"),
-		role:   fs.String("role", string(RoleResident), "роль, которую агент просит себе при входе по приглашению: агент или шлюз"),
+		role:   fs.String("role", "устройство", "роль Сёма Агента при входе по приглашению: устройство или шлюз"),
 		sema:   fs.String("sema", "http://127.0.0.1:8765", "адрес Сёмы для входа по приглашению"),
 		link:   fs.String("link", "", "адрес провода главной Сёмы, например 127.0.0.1:8766; пусто — из её sema.json"),
 		daemon: fs.Bool("daemon", false, "быть демоном: провода ко всем подключённым Сёмам и местная дверь. "+
@@ -173,13 +173,150 @@ func newFlags(fs *flag.FlagSet) *agentFlags {
 
 func main() {
 	fs := flag.NewFlagSet(os.Args[0], flag.ExitOnError)
+	codeStats := fs.Bool("code-stats", false, "счётчик чтений кода выбранного проекта")
+	codeGraph := fs.Bool("code-map", false, "карта исходников выбранного проекта")
+	codeFile := fs.String("code-file", "", "выбранный файл проекта")
+	codeEdit := fs.String("code-edit", "", "открыть исходник с разрешением на запись")
+	codeSave := fs.String("code-save", "", "записать исходник после сверки, версии читаются из JSON на stdin")
+	codeProject := fs.String("code-project", "", "локальная рабочая папка для панели кода")
+	codeChoice := fs.String("code-profile", "", "профиль памяти кода или inherit")
+	defaultMemory := fs.String("default-code-memory", "", "code1: профиль Сёмы на Mac по умолчанию для Codex и Pi, list или off")
+	memoryFolder := fs.String("code-memory-folder", "", "явно назначить рабочей папке локальный профиль памяти по умолчанию")
+	codeExpected := fs.String("code-expected", "", "предыдущее назначение папки")
+	codeHistory := fs.String("code-history", "", "импорт истории при назначении: import или off")
 	dev := fs.Bool("development", false, "локальное управление командой разработки")
 	f := newFlags(fs)
 	listRoutes := fs.Bool("development-list", false, "показать отпечатки подключённых Сём и выйти")
-	bind := fs.String("development-project", "", "назначить проекту пару Desk и сервера")
-	deskRoot := fs.String("development-desk", "", "отпечаток локального Desk")
+	bind := fs.String("development-project", "", "назначить проекту пару Сёмы на Mac и сервера")
+	deskRoot := fs.String("development-desk", "", "отпечаток Сёмы на Mac")
 	serverRoot := fs.String("development-server", "", "отпечаток удалённого Сёмы")
+	zamysel := fs.Bool("zamysel", false, "локальные планы и поручения Замысла (JSON из stdin)")
+	openSpec := fs.Bool("openspec", false, "локальная очередь OpenSpec (JSON из stdin)")
+	desktopFolders := fs.Bool("desktop-folders", false, "обновить список папок Сёмы на Mac (JSON из stdin)")
+	pairSpace := fs.Bool("pair-space", false, "подключить пространство Сёмы на Mac через локальный сокет (JSON из stdin)")
 	_ = fs.Parse(os.Args[1:])
+	var editFlag, saveFlag, unrelatedFlag bool
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "code-edit":
+			editFlag = true
+		case "code-save":
+			saveFlag = true
+		case "code-project", "home":
+		default:
+			unrelatedFlag = true
+		}
+	})
+	if editFlag || saveFlag {
+		if *codeProject == "" || editFlag == saveFlag || unrelatedFlag || fs.NArg() != 0 {
+			log.Fatal("укажите -code-project и одно из -code-edit или -code-save")
+		}
+		file := *codeEdit
+		if saveFlag {
+			file = *codeSave
+		}
+		if err := codeEditCLI(*f.home, *codeProject, file, saveFlag, os.Stdin, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if *defaultMemory != "" {
+		if *defaultMemory == "list" {
+			for _, station := range semas.List(*f.home) {
+				if defaultMemoryTarget(station) {
+					fmt.Printf("%s\t%s\n", profileID(station), station.Name())
+				}
+			}
+		} else if err := setDefaultMemory(*f.home, *defaultMemory); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if *memoryFolder != "" {
+		root, err := assignDefaultMemoryFolder(*f.home, *memoryFolder)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(root)
+		return
+	}
+	if *openSpec || *zamysel {
+		id, found := semalink.Load(*f.home)
+		if roleFromIdentity(id.Role, found) != RoleResident {
+			_ = json.NewEncoder(os.Stdout).Encode(openSpecResponse{Error: "очередь OpenSpec доступна только локальному агенту"})
+			return
+		}
+		if err := openSpecCLI(*f.home, os.Stdin, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if *desktopFolders {
+		if err := publishDesktopFolders(*f.home, os.Stdin); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if *pairSpace {
+		if err := pairDesktop(*f.home, os.Stdin); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	codeHome = *f.home
+	if *codeStats {
+		if *codeProject == "" || *codeGraph || *codeFile != "" || *codeChoice != "" {
+			log.Fatal("для -code-stats укажите только -code-project")
+		}
+		result, err := readCodeStats(*f.home, *codeProject)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	var importHistory *bool
+	if *codeHistory != "" {
+		if *codeProject == "" || *codeChoice == "" || (*codeHistory != "import" && *codeHistory != "off") {
+			log.Fatal("укажите -code-history=import или off вместе с назначением подключения и папки")
+		}
+		enabled := *codeHistory == "import"
+		importHistory = &enabled
+	}
+	if *codeProject != "" {
+		wantsCode := *codeGraph || *codeFile != ""
+		if wantsCode && *codeChoice != "" {
+			log.Fatal("назначение профиля и чтение кода выполняются отдельными командами")
+		}
+		p, err := repoProfileFor(*f.home, *codeProject)
+		if err == nil && *codeChoice != "" {
+			choice := *codeChoice
+			if choice == "inherit" {
+				choice = ""
+			}
+			if importHistory == nil {
+				p, err = setRepoProfile(*f.home, p.Root, *codeExpected, choice)
+			} else {
+				p, err = setRepoProfileHistory(*f.home, p.Root, *codeExpected, choice, importHistory)
+			}
+		}
+		if err != nil {
+			log.Fatal(err)
+		}
+		var result any = p
+		if wantsCode {
+			result, err = readCodeProject(*f.home, p, *codeFile)
+			if err != nil {
+				log.Fatal(err)
+			}
+		}
+		if err = json.NewEncoder(os.Stdout).Encode(result); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *listRoutes || *bind != "" || *deskRoot != "" || *serverRoot != "" {
 		if err := configureDevelopment(*f.home, *f.link, *listRoutes, *bind, *deskRoot, *serverRoot); err != nil {
 			log.Fatal(err)
@@ -187,7 +324,9 @@ func main() {
 		return
 	}
 	if *dev {
-		log.Fatal(newStudio(*f.home, nil).serve())
+		studio := newStudio(*f.home, nil)
+		studio.menuSocket = socketPath(*f.home)
+		log.Fatal(studio.serve())
 	}
 	enroll, roleFlag, sema, link := f.enroll, f.role, f.sema, f.link
 	home, hook, who := f.home, f.hook, f.who
@@ -208,6 +347,10 @@ func main() {
 	// разработки не должна падать из-за памяти
 	if *hook != "" {
 		client := *who
+		if *hook == "memory-gate" {
+			_ = json.NewEncoder(os.Stdout).Encode(memoryGate(client, *home, os.Stdin))
+			return
+		}
 		if *hook == "executor-stop" {
 			if reason := executorStop(*home, client, os.Stdin); reason != "" {
 				_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"decision": "block", "reason": reason})
@@ -227,7 +370,7 @@ func main() {
 	if *enroll != "" {
 		role, ok := ParseRole(*roleFlag)
 		if !ok {
-			log.Fatalf("роль %q не распознана: агент или шлюз", *roleFlag)
+			log.Fatalf("роль %q не распознана: устройство или шлюз", *roleFlag)
 		}
 		if *f.add {
 			s, err := semas.Add(*home, semas.AddInput{Addr: *sema, Code: *enroll, Link: *link,
@@ -261,9 +404,9 @@ func main() {
 			// человек выбрал роль там, где выдавал код, — и его слово
 			// главнее нашего флага. Молча подменять роль нельзя: с ней
 			// меняется всё, что агент вообще станет объявлять
-			log.Printf("Сёма закрепил роль «%s», а просили «%s»: способности буду объявлять по его роли", id.Role, role)
+			log.Printf("Сёма закрепил роль «%s», а просили «%s»: способности буду объявлять по его роли", Role(id.Role).label(), role.label())
 		}
-		log.Printf("удостоверение получено: агент «%s», роль «%s», хранится в %s", id.Name, id.Role, *home)
+		log.Printf("удостоверение получено: агент «%s», роль «%s», хранится в %s", id.Name, Role(id.Role).label(), *home)
 		return
 	}
 
@@ -309,6 +452,7 @@ func main() {
 	srv := &server{}
 	srv.pool = pool
 	srv.loadSavings(savingsPath(*home))
+	srv.codeStatsFile = codeStatsPath(*home)
 	srv.knowledgeWait = time.Duration(*f.knowledgeMs) * time.Millisecond
 	if pool != nil {
 		srv.tools = tools(pool, srv)
@@ -326,12 +470,13 @@ func main() {
 	// прячется он, а звонит тот, кого не найти по адресу
 	asGateway := hasCap(caps, CanGateway) && *f.gateSema != ""
 	if *f.gateSema != "" && !hasCap(caps, CanGateway) {
-		log.Fatalf("шлюзовая этой роли не положена: роль «%s». "+
-			"Шлюза заводят своим приглашением — роль выбирается там, где Сёма выдаёт код", role)
+		log.Fatalf("Обслуживать входящие запросы может только Шлюз: роль «%s». "+
+			"Шлюза заводят своим приглашением — роль выбирается там, где Сёма выдаёт код", role.label())
 	}
 	// обновление не способность: методы есть у любой роли, а что
 	// ставить, решает агент — последний выпуск со сверкой суммы
 	var checker *update.Checker
+	var permissionDesk *desk.Desk
 	if daemon {
 		checker = newChecker(f, *home)
 		go checker.Loop(context.Background())
@@ -355,7 +500,11 @@ func main() {
 		var n *notifier
 		if hasCap(caps, "уведомления") {
 			n = newNotifier(*home)
+			permissionDesk = n.desk
 			n.fleet = fl
+			srv.memoryAreaNotice = func(key, path, text string) {
+				_ = n.desk.Show(desk.Card{Title: "Память Сёмы · " + filepath.Base(path), Text: text, Level: "warn", Screen: "memory~areas", Sema: key})
+			}
 		}
 		fl.managed = runManaged
 		fl.build = func(s semas.Sema) *semalink.Conn {
@@ -366,7 +515,7 @@ func main() {
 			// методов, которых у этой роли по спеке нет
 			handlers := map[string]semalink.Handler{}
 			if hasCap(sc, "код") && pool != nil {
-				handlers = agentHandlers(srv)
+				handlers = agentHandlers(srv, "Сервер Сёмы · "+profileID(s))
 			}
 			if r == RoleResident && hasCap(sc, canExecutor) && len(managedProfiles(s)) > 0 {
 				sc, _ = allowedForRole(r, append(sc, canManaged))
@@ -375,6 +524,10 @@ func main() {
 			c.Name = s.Key
 			if hasCap(sc, "обмен") {
 				fl.enableFederation(c, s.ID.Root)
+				fl.enableCodeMemoryFolders(c, s)
+				if permissionDesk != nil && desktopSource(s) {
+					fl.enableSpacePairing(c, s, permissionDesk.RequestPermission)
+				}
 			}
 			for name, h := range updateHandlers(checker) {
 				c.Handle(name, h)
@@ -389,9 +542,18 @@ func main() {
 		}
 		if n != nil {
 			fl.onChange = n.semasChanged
+			actions := desk.Actions{Open: n.openAt, Reconnect: n.reconnectAt,
+				Add: fl.add, Remove: fl.remove, Folder: fl.setFolder, FolderHistory: fl.setFolderHistory}
 			fl.onFolders = n.desk.SetFolders
-			n.desk.SetActions(desk.Actions{Open: n.openAt, Reconnect: n.reconnectAt,
-				Add: fl.add, Remove: fl.remove, Folder: fl.setFolder})
+			if desk.Available() {
+				fl.memoryRequests = newMemoryRequests(fl, n.desk)
+				actions.MemoryRequestDecision = fl.memoryRequests.decide
+				fl.onFolders = func(folders map[string]string) {
+					fl.memoryRequests.refresh()
+					n.desk.SetFolders(folders)
+				}
+			}
+			n.desk.SetActions(actions)
 			n.desk.SetFolders(semas.LoadFolders(*home))
 			// окно приложения показывает новый выпуск агента и ставит его
 			// по кнопке; как агент обновляется сам, выбирают в Сёме
@@ -414,7 +576,7 @@ func main() {
 	// спрашивала бы саму себя через агента. Реестр дописываем до того,
 	// как провод и двери начнут его читать
 	if hasCap(caps, canExecutor) {
-		srv.tools = append(srv.tools, localCatalog())
+		srv.tools = append(srv.tools, localCatalog(), openSpecTool(), zamyselTool(), projectPasswordTool())
 	}
 	if hasCap(caps, canExecutor) && toSema != nil {
 		srv.tools = append(srv.tools, executorTool(toSema))
@@ -424,6 +586,7 @@ func main() {
 	}
 	if pool != nil {
 		srv.dev = newStudio(*home, toSema)
+		srv.dev.desk = permissionDesk
 		srv.tools = append(srv.tools, srv.dev.contextTool())
 		srv.tools = append(srv.tools, srv.dev.readTools()...)
 		srv.tools = append(srv.tools, srv.dev.decisionTools()...)
@@ -574,6 +737,9 @@ func tools(pool *lsp.Pool, srv *server) []tool {
 				c, cancel := ctx()
 				defer cancel()
 				card, err := pool.Context(c, repoRoot(p), p, str(a, "name"))
+				if err == nil && (card.Tier == lsp.TierLSP || card.Tier == lsp.TierTags) {
+					markCodeRead(a, p, card.SourceBytes, card.SourceSizeKnown)
+				}
 				return known(a, card, err)
 			},
 		},
@@ -658,8 +824,12 @@ func tools(pool *lsp.Pool, srv *server) []tool {
 
 // agentHandlers — способность «код» с той стороны провода: Сёма зовёт то
 // же, что и агенты разработки, только по своему соединению.
-func agentHandlers(srv *server) map[string]semalink.Handler {
-	call := func(name string) semalink.Handler {
+func agentHandlers(srv *server, client ...string) map[string]semalink.Handler {
+	name := desk.AnonymousPermissionClient
+	if len(client) != 0 && client[0] != "" {
+		name = client[0]
+	}
+	call := func(toolName string) semalink.Handler {
 		return func(ctx context.Context, params json.RawMessage) (any, error) {
 			var args map[string]any
 			if len(params) > 0 {
@@ -667,10 +837,14 @@ func agentHandlers(srv *server) map[string]semalink.Handler {
 					return nil, fmt.Errorf("аргументы не разобраны: %w", err)
 				}
 			}
-			t := srv.byName(name)
+			t := srv.byName(toolName)
 			if t == nil {
-				return nil, fmt.Errorf("агент не умеет %q", name)
+				return nil, fmt.Errorf("агент не умеет %q", toolName)
 			}
+			if args == nil {
+				args = map[string]any{}
+			}
+			args[permissionClientKey] = name
 			text, err := t.Run(args)
 			if err != nil {
 				return nil, err
@@ -680,7 +854,7 @@ func agentHandlers(srv *server) map[string]semalink.Handler {
 	}
 	out := map[string]semalink.Handler{}
 	for _, t := range srv.tools {
-		if t.Name != executorName && t.Name != "executor_capabilities" && !isMemoryTool(t.Name) {
+		if t.Name != executorName && !isPlanTool(t.Name) && t.Name != "executor_capabilities" && !isMemoryTool(t.Name) {
 			out["код."+t.Name] = call(t.Name)
 		}
 	}

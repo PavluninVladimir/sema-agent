@@ -12,7 +12,7 @@ import (
 const federationMethod = "обмен.v1"
 
 // Агент читает только адреса запечатанного пакета. В сеть по адресу из
-// запроса не выходит, разрешены только известные провода жителя.
+// запроса не выходит, разрешены только известные провода устройства.
 func (f *fleet) federationHandler(source string) semalink.Handler {
 	return func(ctx context.Context, raw json.RawMessage) (any, error) {
 		denied := errors.New("нет доступного маршрута обмена")

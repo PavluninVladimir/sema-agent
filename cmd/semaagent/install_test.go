@@ -223,7 +223,7 @@ func TestInstallMacKeepsOldLabelAndLink(t *testing.T) {
 	fresh := t.TempDir()
 	if out, err := runInstall(t, fresh, "darwin", "--from", fakeRelease(t, "darwin", "1.0.7")); err != nil {
 		t.Fatalf("%v\n%s", err, out)
-	} else if !strings.Contains(out, "Sema Desk") {
+	} else if !strings.Contains(out, "окно подключения") {
 		t.Fatalf("на маке не сказано про окно подключения:\n%s", out)
 	}
 	args = serviceArgs(t, filepath.Join(fresh, "Library", "LaunchAgents", "io.github.pavluninvladimir.semaagent.plist"))

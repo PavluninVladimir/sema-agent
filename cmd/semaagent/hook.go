@@ -42,7 +42,7 @@ func runHook(kind, agent, home string, in io.Reader) string {
 	if raw, err := io.ReadAll(io.LimitReader(in, 1<<20)); err == nil && len(raw) > 0 {
 		_ = json.Unmarshal(raw, &e)
 	}
-	root := WorkRoot(e.CWD)
+	root := memoryWorkRoot(home, e.CWD, agent)
 	// след хука — до всего остального: Codex не пишет о запуске хуков в
 	// свой журнал, и без этой строки нечем отличить «хук не запустили» от
 	// «хук не достучался до демона»
@@ -115,7 +115,7 @@ func noteText(kind, agent string, e hookEvent) string {
 	}
 	if kind == "subagent-note" {
 		last := lastAssistant(e)
-		if last == "" {
+		if last == "" || containsMemoryCredential(last) {
 			return ""
 		}
 		who := e.AgentType
@@ -127,15 +127,26 @@ func noteText(kind, agent string, e hookEvent) string {
 		return "Субагент (" + who + "): " + clip(last, 1500)
 	}
 	if e.Prompt != "" {
+		if containsMemoryCredential(e.Prompt) {
+			return ""
+		}
 		return "User: " + clip(e.Prompt, 700)
 	}
 	if e.LastAssistant != "" {
+		if containsMemoryCredential(e.LastAssistant) {
+			return ""
+		}
 		return "Agent: " + clip(e.LastAssistant, 700)
 	}
 	if e.TranscriptPath == "" {
 		return ""
 	}
 	lines := transcriptTail(e.TranscriptPath, 2)
+	for _, line := range lines {
+		if line == "" {
+			return ""
+		}
+	}
 	return strings.Join(lines, "\n")
 }
 
@@ -216,7 +227,11 @@ func transcriptTail(path string, n int) []string {
 		if rec.Type == "user" {
 			who = "User: "
 		}
-		tail = append(tail, who+clip(text, 700))
+		if containsMemoryCredential(text) {
+			tail = append(tail, "")
+		} else {
+			tail = append(tail, who+clip(text, 700))
+		}
 		if len(tail) > n {
 			tail = tail[len(tail)-n:]
 		}
@@ -287,7 +302,11 @@ func hookCall(home, tool string, args map[string]any) (string, bool) {
 		return "", false
 	}
 	defer c.Close()
-	resp, err := c.ask(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+	return callHookTool(c.ask, tool, args)
+}
+
+func callHookTool(ask func(any) (*response, error), tool string, args map[string]any) (string, bool) {
+	resp, err := ask(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
 		"params": map[string]any{"name": tool, "arguments": args}})
 	if err != nil || resp == nil {
 		return "", false
@@ -314,6 +333,9 @@ func hookCall(home, tool string, args map[string]any) (string, bool) {
 // hookNote — заметка в открытую сессию. Инструментом MCP она не была
 // никогда: её шлёт хук, а не модель.
 func hookNote(home, path, agent, text string) {
+	if containsMemoryCredential(text) {
+		return
+	}
 	c, err := dialLocalPatient(home, hookUpdateWait)
 	if err != nil {
 		return

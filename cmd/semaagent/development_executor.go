@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 
 	semalink "github.com/PavluninVladimir/sema-agent/internal/link"
@@ -58,7 +61,11 @@ func (d *studio) permission(c settings, r specialist, p managedProfile, action s
 		return pass, nil
 	}
 	msg := fmt.Sprintf("Разрешить на 10 минут?\n%s\nРоль %q · профиль %q · модель %q\n%s\nПрограмма может передать данные провайдеру.\n%s\nSHA-256 %s", action, r.Name, p.Label, p.Model, p.Folder, p.Executable, p.SHA256)
-	if !d.ask(msg) {
+	confirm := confirmExternalExecutor
+	if d.ask != nil {
+		confirm = d.ask
+	}
+	if !confirm(msg) {
 		return pass, errors.New("доступ отклонён")
 	}
 	pass = stationPass{key, epoch, time.Now().Add(10 * time.Minute)}
@@ -88,4 +95,20 @@ func (d *studio) external(ctx context.Context, p managedProfile, passes []statio
 		return "", fmt.Errorf("%s · %s", r.Outcome, r.Result)
 	}
 	return r.Result + "\n" + r.Evidence, nil
+}
+
+// External executors retain their existing separate ten-minute station pass.
+func confirmExternalExecutor(message string) bool {
+	if runtime.GOOS != "darwin" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	const script = `on run argv
+ set r to display dialog (item 1 of argv) with title "Сёма · Запрос доступа" buttons {"Запретить", "Разрешить"} default button 1 cancel button 1 giving up after 40
+ if gave up of r then return "no"
+ return button returned of r
+end run`
+	out, err := exec.CommandContext(ctx, "/usr/bin/osascript", "-e", script, "--", message).Output()
+	return err == nil && strings.TrimSpace(string(out)) == "Разрешить"
 }

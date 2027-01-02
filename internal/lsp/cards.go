@@ -9,6 +9,7 @@ package lsp
 // ошибаться.
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -37,6 +38,9 @@ type Card struct {
 	// карточки символа один. По ним собирается список мест для памяти —
 	// одним запросом на карточку, а не по запросу на символ
 	Symbols []string `json:"symbols,omitempty"`
+
+	SourceBytes     int64 `json:"-"`
+	SourceSizeKnown bool  `json:"-"`
 }
 
 // Symbols — оглавление файла вместо его текста.
@@ -69,8 +73,11 @@ func (p *Pool) Symbols(ctx context.Context, root, path string) (Card, error) {
 }
 
 // Context — карточка символа: где объявлен, что это, кто зовёт.
-func (p *Pool) Context(ctx context.Context, root, path, name string) (Card, error) {
-	total := countLines(path)
+func (p *Pool) Context(ctx context.Context, root, path, name string) (card Card, resultErr error) {
+	total, fullBytes, known := sourceSize(path)
+	defer func() {
+		card.SourceBytes, card.SourceSizeKnown = fullBytes, known
+	}()
 	c, lang, err := p.Get(ctx, root, path)
 	if err != nil {
 		return p.contextBelow(ctx, root, path, name, err)
@@ -231,11 +238,16 @@ func (p *Pool) Search(ctx context.Context, root, anyFile, query string) (Card, e
 }
 
 func countLines(path string) int {
+	lines, _, _ := sourceSize(path)
+	return lines
+}
+
+func sourceSize(path string) (lines int, size int64, known bool) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return 0
+		return 0, 0, false
 	}
-	return strings.Count(string(raw), "\n") + 1
+	return bytes.Count(raw, []byte{'\n'}) + 1, int64(len(raw)), true
 }
 
 func max0(n int) int {

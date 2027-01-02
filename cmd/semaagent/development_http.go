@@ -77,7 +77,7 @@ func (d *studio) handler(host, key string) http.Handler {
 			if e = d.read("desk-catalog.json", &catalog); e == nil {
 				c.Roles, c.Skills, c.Teams = catalog.Roles, catalog.Skills, catalog.Teams
 				if c.Skills == nil || c.Roles == nil || c.Teams == nil {
-					e = fmt.Errorf("проверьте каталог Desk")
+					e = fmt.Errorf("проверьте каталог Сёмы на Mac")
 				} else {
 					out = c
 				}

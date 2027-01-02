@@ -23,6 +23,10 @@ import (
 	semalink "github.com/PavluninVladimir/sema-agent/internal/link"
 )
 
+const memoryOffNotice = "Память для папки отключена. Выберите Сёму в разделе „Папки и память кода“."
+
+var errMemoryOff = errors.New(memoryOffNotice)
+
 // memoryWait — сколько ждать восстановления провода, прежде чем сказать
 // человеку про связь. Выкат Сёмы длится секунды: агент разработки не
 // должен видеть в этом окне «памяти нет», иначе он запишет неверный
@@ -66,7 +70,7 @@ func memoryTools(conn memoryCaller) []tool {
 			if c := str(a, "client"); c != "" {
 				args["client"] = c
 			}
-			args["path"] = WorkRoot(str(a, "path"))
+			args["path"] = memoryCallRoot(conn, str(a, "path"), str(a, "client"))
 			return memoryCallWait(conn, name, args, wait)
 		}
 	}
@@ -79,7 +83,7 @@ func memoryTools(conn memoryCaller) []tool {
 		},
 		{
 			Name:   "memory_session_end",
-			Desc:   "Закончить сессию: передать сводку (что делали, что выяснили, какие решения) и наблюдения. Сёма сделает из них сводку сессии, факты и граф.",
+			Desc:   "Закончить сессию: передать сводку (что делали, что выяснили, какие решения) и наблюдения. Сёма сделает из них сводку сессии, факты и граф. " + projectVaultNotice,
 			Schema: memorySchema(map[string]string{"path": "рабочая папка агента", "session_id": "id сессии из session_start (необязательно)", "summary": "сводка сессии, 5–20 строк", "observations": "список коротких наблюдений (необязательно)"}, "path", "summary"),
 			Run:    ask("memory_session_end", "session_id", "summary", "observations"),
 		},
@@ -98,7 +102,7 @@ func memoryTools(conn memoryCaller) []tool {
 		},
 		{
 			Name: "memory_remember",
-			Desc: "Записать в память Сёмы факт или урок. Повтор известного закрепляет урок. Не класть секреты. " +
+			Desc: "Записать в память Сёмы факт или урок. Повтор известного закрепляет урок. " + projectVaultNotice + " " +
 				"Если урок про конкретное место в коде — назовите файл и символ: тогда он вернётся тому, кто придёт править это место (code_knowledge).",
 			Schema: schema(map[string]string{"path": "рабочая папка агента", "area": "область памяти (пусто — первая выданная)", "kind": "fact | lesson | observation", "text": "одно предложение по-русски", "file": "файл, к которому относится урок (необязательно)", "symbol": "функция или тип (необязательно)", "source": "откуда знание: требование спеки, грабли, разговор (необязательно)"}, "path", "text"),
 			Run:    ask("memory_remember", "area", "kind", "text", "file", "symbol", "source"),
@@ -135,6 +139,9 @@ func memoryCall(conn memoryCaller, name string, args map[string]any) (string, er
 // не должен: Claude Code держит его синхронно, и выключенная Сёма
 // добавляла бы полминуты к каждому ответу модели.
 func memoryCallWait(conn memoryCaller, name string, args map[string]any, wait time.Duration) (string, error) {
+	if err := checkMemoryWrite(name, args); err != nil {
+		return "", err
+	}
 	if conn == nil {
 		return "", fmt.Errorf("память недоступна: агент запущен без связи с Сёмой (флаг -link)")
 	}
@@ -153,6 +160,9 @@ func memoryCallWait(conn memoryCaller, name string, args map[string]any, wait ti
 		raw, err = conn.Call(ctx, "память."+name, args)
 	}
 	if err != nil {
+		if errors.Is(err, errMemoryOff) {
+			return "", errMemoryOff
+		}
 		if errors.Is(err, semalink.ErrNoLink) {
 			return "", fmt.Errorf("память недоступна: связи с Сёмой нет уже %s", wait)
 		}
@@ -176,12 +186,19 @@ func memoryNote(conn memoryCaller, path, client, text string, wait time.Duration
 	if text == "" {
 		return nil
 	}
-	args := map[string]any{"path": WorkRoot(path), "text": text}
+	args := map[string]any{"path": memoryCallRoot(conn, path, client), "text": text}
 	if client != "" {
 		args["client"] = client
 	}
 	_, err := memoryCallWait(conn, "note", args, wait)
 	return err
+}
+
+func memoryCallRoot(conn memoryCaller, path, client string) string {
+	if f, ok := conn.(*fleet); ok {
+		return memoryWorkRoot(f.home, path, client)
+	}
+	return WorkRoot(path)
 }
 
 // isMemoryTool — имя из набора памяти. Нужно обёртке: рабочую папку она
@@ -194,4 +211,24 @@ func isMemoryTool(name string) bool {
 		return true
 	}
 	return false
+}
+
+func (s *server) logMemoryOff(path, client string, now time.Time) bool {
+	const ttl = 5 * time.Minute
+	key := [2]string{path, client}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.memoryOffLogs == nil {
+		s.memoryOffLogs = make(map[[2]string]time.Time)
+	}
+	for pair, expires := range s.memoryOffLogs {
+		if !now.Before(expires) {
+			delete(s.memoryOffLogs, pair)
+		}
+	}
+	if _, found := s.memoryOffLogs[key]; found {
+		return false
+	}
+	s.memoryOffLogs[key] = now.Add(ttl)
+	return true
 }

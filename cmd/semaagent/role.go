@@ -1,6 +1,6 @@
 package main
 
-// Роль экземпляра — агент или шлюз, взаимоисключающие
+// Роль экземпляра — Устройство или Шлюз, взаимоисключающие
 // (openspec/changes/agent-anywhere). Роль закрепляется Сёмой при выдаче
 // одноразового кода приглашения и не меняется у уже заведённого агента:
 // смена роли — новый экземпляр с новым удостоверением (design.md,
@@ -16,7 +16,7 @@ import (
 type Role string
 
 const (
-	// RoleResident — агент: карточки кода, память, хуки, приложение в
+	// RoleResident — Устройство: карточки кода, память, хуки, приложение в
 	// строке меню. На проводе и в базе Сёмы роль по-прежнему «житель»:
 	// значение уже лежит у заведённых агентов, а человеку его не показывают. Читает репозитории человека — поэтому не должен смотреть в
 	// интернет.
@@ -30,13 +30,24 @@ const (
 // вызывающий обязан сам решить, что делать с неизвестным (обычно —
 // отказать в способностях, а не угадывать роль).
 func ParseRole(s string) (Role, bool) {
-	switch Role(strings.TrimSpace(s)) {
-	case RoleResident, "агент":
+	switch Role(strings.ToLower(strings.TrimSpace(s))) {
+	case RoleResident, "агент", "устройство":
 		return RoleResident, true
 	case RoleGateway:
 		return RoleGateway, true
 	}
 	return "", false
+}
+
+// label переводит сохранённый код роли только для вывода человеку.
+func (r Role) label() string {
+	if role, ok := ParseRole(string(r)); ok {
+		if role == RoleGateway {
+			return "Шлюз"
+		}
+		return "Устройство"
+	}
+	return string(r)
 }
 
 // roleFromIdentity — роль этого запуска. Берётся из удостоверения, а не
@@ -45,7 +56,7 @@ func ParseRole(s string) (Role, bool) {
 // (design.md, решение 1).
 //
 // Пустая роль в удостоверении и вовсе отсутствующее удостоверение читаются
-// как «агент»: удостоверения, заведённые до появления ролей,
+// как «Устройство»: удостоверения, заведённые до появления ролей,
 // принадлежат агенту — он им и был (design.md, Migration Plan п.1), и мак
 // получает свою роль без переподключения. А вот незнакомое слово не
 // угадывается: такую роль возвращаем как есть, и allowedForRole не выдаст
@@ -92,7 +103,7 @@ func allowedForRole(role Role, candidate []string) (allowed []string, denied map
 			allowed = append(allowed, c)
 			continue
 		}
-		why := "способность не положена роли «" + string(role) + "»"
+		why := "способность не положена роли «" + role.label() + "»"
 		if !roleExists {
 			why = "роль «" + string(role) + "» не распознана — способности не выдаются вовсе"
 		}

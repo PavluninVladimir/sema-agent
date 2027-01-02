@@ -24,6 +24,7 @@ type fragment struct {
 	File, Name, Text string
 	Line             int
 	Vector           []float64
+	fileBytes        int64
 }
 type snapshot struct {
 	Model string
@@ -158,6 +159,7 @@ func (d *studio) refresh(ctx context.Context, c settings) ([]fragment, error) {
 			continue
 		}
 		for _, p := range splitSource(path, string(b)) {
+			p.fileBytes = int64(len(b))
 			if same {
 				if len(parts) >= len(old.Parts) {
 					same = false
@@ -386,6 +388,7 @@ func (d *studio) readTools() []tool {
 				if name == "code_slice" {
 					if p.Name == symbol && p.File == str(a, "file") {
 						fmt.Fprintf(&b, "%s:%d\n%s", p.File, p.Line, p.Text)
+						markCodeRead(a, filepath.Join(c.Root, p.File), p.fileBytes, true)
 					}
 				} else {
 					for _, w := range words.FindAllString(p.Text, -1) {

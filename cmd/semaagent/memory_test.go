@@ -5,8 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	semalink "github.com/PavluninVladimir/sema-agent/internal/link"
 )
@@ -171,4 +174,31 @@ func (r *flaky) Call(context.Context, string, any) (json.RawMessage, error) {
 		return nil, semalink.ErrNoLink
 	}
 	return json.RawMessage(`{"text":"вспомнил"}`), nil
+}
+
+func TestLocalDisabledMemoryLogTTL(t *testing.T) {
+	var srv server
+	now := time.Now()
+	if !srv.logMemoryOff("/repo", "Codex", now) || srv.logMemoryOff("/repo", "Codex", now.Add(time.Second)) {
+		t.Fatal("первое предупреждение должно выводиться, повтор подавляться")
+	}
+	if !srv.logMemoryOff("/repo", "другой клиент", now) || !srv.logMemoryOff("/other", "Codex", now) {
+		t.Fatal("папки и клиенты должны иметь независимый интервал")
+	}
+	if !srv.logMemoryOff("/repo", "Codex", now.Add(5*time.Minute)) {
+		t.Fatal("предупреждение должно повторяться после тайм-аута")
+	}
+}
+
+func TestLocalDisabledMemoryIsNotNetworkFailure(t *testing.T) {
+	home := t.TempDir()
+	path := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "local-first"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	f := newFleet(home, "")
+	_, err := memoryCallWait(f, "code_knowledge", map[string]any{"path": path}, 0)
+	if err != errMemoryOff || err.Error() != memoryOffNotice {
+		t.Fatalf("ожидался локальный пропуск, ответ: %v", err)
+	}
 }

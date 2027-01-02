@@ -19,9 +19,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	semalink "github.com/PavluninVladimir/sema-agent/internal/link"
@@ -29,7 +32,7 @@ import (
 )
 
 // errNoSema — ни одной Сёмы: ждать провода бесполезно, его нет вовсе.
-var errNoSema = errors.New("ни одна Сёма не подключена: подключите её в приложении Sema Desk " +
+var errNoSema = errors.New("ни одна Сёма не подключена: подключите её в Сёме на Mac " +
 	"или командой semaagent -enroll <код> -sema <адрес>")
 
 type wire struct {
@@ -54,7 +57,8 @@ type fleet struct {
 	// onChange — состав Сём изменился: окну приложения
 	onChange func([]semas.Sema)
 	// onFolders — назначения папок изменились
-	onFolders func(map[string]string)
+	onFolders      func(map[string]string)
+	memoryRequests *memoryRequests
 
 	mu     sync.Mutex
 	wires  map[string]*wire
@@ -162,6 +166,7 @@ func (f *fleet) semasLocked() []semas.Sema {
 // Loop — пересмотр каталога раз в полминуты.
 func (f *fleet) Loop(ctx context.Context) {
 	go f.retryDevelopment(ctx)
+	go f.runHistoryImport(ctx)
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
 	for {
@@ -170,6 +175,9 @@ func (f *fleet) Loop(ctx context.Context) {
 			return
 		case <-t.C:
 			f.Sync()
+			if f.memoryRequests != nil {
+				f.memoryRequests.refresh()
+			}
 		}
 	}
 }
@@ -200,14 +208,128 @@ func (f *fleet) Route(params any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return semas.Route(folders, path), nil
+	key := semas.Route(folders, path)
+	if key == "" {
+		if _, err := os.Stat(filepath.Join(f.home, "local-first")); err == nil {
+			return noCodeMemory, nil
+		} else if !os.IsNotExist(err) {
+			return "", err
+		}
+	}
+	if !filepath.IsAbs(path) {
+		return key, nil
+	}
+	for _, value := range folders {
+		if !isCodeProfileRoute(value) {
+			continue
+		}
+		real, err := codeRoutePath(path)
+		if err != nil {
+			return "", err
+		}
+		if canonical := semas.Route(folders, real); isCodeProfileRoute(canonical) {
+			if isCodeProfileRoute(key) && key != canonical {
+				return "", errors.New("путь и его целевая папка имеют разные профили кода")
+			}
+			return canonical, nil
+		}
+		break
+	}
+	// An unassigned Git workspace must not fall through to the primary server.
+	if key == "" {
+		real, err := codeRoutePath(path)
+		if err != nil {
+			return "", err
+		}
+		for current := real; ; current = filepath.Dir(current) {
+			if _, err := os.Lstat(filepath.Join(current, ".git")); err == nil {
+				return noCodeMemory, nil
+			} else if !os.IsNotExist(err) && !errors.Is(err, syscall.ENOTDIR) {
+				return "", err
+			}
+			if current == filepath.Dir(current) {
+				break
+			}
+		}
+	}
+	return key, nil
+}
+
+// Resolve an existing prefix so a not-yet-created file under a symlink can
+// inherit the same repository pin as its directory.
+func codeRoutePath(path string) (string, error) {
+	dir := strings.TrimRight(path, string(filepath.Separator))
+	if dir == "" {
+		dir = string(filepath.Separator)
+	}
+	var missing []string
+	for {
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err == nil {
+			for i := len(missing) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, missing[i])
+			}
+			return resolved, nil
+		}
+		split := strings.LastIndexByte(dir, filepath.Separator)
+		if !errors.Is(err, os.ErrNotExist) || split < 0 || split == len(dir)-1 {
+			return "", fmt.Errorf("не удалось определить папку профиля кода: %w", err)
+		}
+		if _, lstatErr := os.Lstat(dir); lstatErr == nil {
+			// A dangling symlink has a destination we cannot classify.
+			return "", errors.New("назначение профиля для недоступной ссылки не определено")
+		}
+		missing = append(missing, dir[split+1:])
+		dir = strings.TrimRight(dir[:split+1], string(filepath.Separator))
+		if dir == "" {
+			dir = string(filepath.Separator)
+		}
+	}
 }
 
 // Call — вызов Сёмы, которой отдана папка вызова (memoryCaller).
 func (f *fleet) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	key, err := f.Route(params)
+	var key, canonical string
+	var err error
+	args, mapped := params.(map[string]any)
+	name, memoryMethod := strings.CutPrefix(method, "память.")
+	if mapped && memoryMethod && (isMemoryTool(name) || name == "note") {
+		path, client := str(args, "path"), str(args, "client")
+		key, canonical, err = f.memoryRoute(path, client)
+		if errors.Is(err, errDefaultMemoryNeedsFolder) && f.memoryRequests != nil {
+			f.memoryRequests.record(path, client)
+		}
+	} else {
+		key, err = f.Route(params)
+	}
 	if err != nil {
 		return nil, err
+	}
+	if strings.HasPrefix(key, semas.CodeProfilesPrefix) {
+		return f.callSelectedCodeProfile(ctx, key, method, params)
+	}
+	if strings.HasPrefix(key, codePin) {
+		w, err := f.pinnedCodeConn(key)
+		if err != nil {
+			return nil, err
+		}
+		if canonical != "" {
+			if !defaultMemoryTarget(w.s) {
+				return nil, errors.New("профиль памяти по умолчанию больше не связан с локальным пространством Сёмы на Mac")
+			}
+			request := make(map[string]any, len(args))
+			for k, v := range args {
+				request[k] = v
+			}
+			request["path"] = canonical
+			request["client"] = defaultMemoryConsumer(str(args, "client"))
+			params = request
+		}
+		raw, err := w.conn.Call(ctx, method, params)
+		if err != nil {
+			return raw, fmt.Errorf("профиль кода «%s»: %w", w.s.Name(), err)
+		}
+		return raw, nil
 	}
 	if strings.HasPrefix(key, "dev1:") {
 		return f.developmentCall(ctx, key, method, params)
@@ -215,7 +337,7 @@ func (f *fleet) Call(ctx context.Context, method string, params any) (json.RawMe
 	c := f.conn(key)
 	if c == nil {
 		if key != "" {
-			return nil, fmt.Errorf("папка отдана Сёме «%s», а она не подключена — назначьте папку заново в Sema Desk", key)
+			return nil, fmt.Errorf("папка отдана Сёме «%s», а она не подключена — назначьте папку заново в Сёме на Mac", key)
 		}
 		return nil, errNoSema
 	}
@@ -259,11 +381,52 @@ func (f *fleet) remove(key string) error {
 
 // setFolder — назначить папке Сёму ("" — снова главная).
 func (f *fleet) setFolder(path, key string) error {
-	if err := semas.SetFolder(f.home, path, key); err != nil {
+	return f.setFolderHistory(path, key, nil)
+}
+
+func (f *fleet) setFolderHistory(path, key string, history *bool) error {
+	folders, err := semas.ReadFolders(f.home)
+	if err != nil {
 		return err
 	}
-	if key == "" {
-		log.Printf("память: папка %s снова пишет в главную Сёму", path)
+	if strings.HasPrefix(folders[filepath.Clean(path)], "dev1:") {
+		return errors.New("сначала отключите обмен между двумя Сёмами")
+	}
+	if isCodeProfileRoute(key) && key != noCodeMemory {
+		key, err = validateCodeProfileSelection(semas.List(f.home), key)
+		if err != nil {
+			return err
+		}
+	}
+	if strings.HasPrefix(key, semas.CodeProfilesPrefix) || history != nil && *history {
+		if !filepath.IsAbs(path) {
+			return errors.New("укажите полную рабочую папку")
+		}
+		real, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return err
+		}
+		info, err := os.Stat(real)
+		if err != nil || !info.IsDir() {
+			return errors.New("рабочая папка недоступна")
+		}
+		if real != path && folders[path] != "" {
+			return errors.New("назначение ссылки уже задано, откройте настройки целевой папки")
+		}
+		path = real
+		if strings.HasPrefix(folders[path], "dev1:") {
+			return errors.New("сначала отключите обмен между двумя Сёмами")
+		}
+	}
+	if err := semas.SetFolderHistory(f.home, path, key, history); err != nil {
+		return err
+	}
+	if key == noCodeMemory {
+		log.Printf("память: папка %s только на этом компьютере", path)
+	} else if key == "" {
+		log.Printf("память: папка %s наследует настройки", path)
+	} else if isCodeProfileRoute(key) {
+		log.Printf("память: для папки %s выбрано подключение", path)
 	} else {
 		log.Printf("память: папка %s пишет в Сёму %s", path, key)
 	}

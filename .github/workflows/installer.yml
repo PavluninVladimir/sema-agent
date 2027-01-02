@@ -46,13 +46,13 @@ jobs:
             VERSION=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
           fi
           DESK=$(gh release view --repo "$DESK_REPO" --json tagName -q .tagName || true)
-          echo "агент $VERSION, Sema Desk ${DESK:-нет выпуска}"
+          echo "агент $VERSION, меню агента ${DESK:-нет выпуска}"
           build=1
           if [ -z "$WANT" ]; then
             have=$(gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --pattern SemaInstaller.txt \
-              --output - 2>/dev/null | sed -n 's/^Sema Desk //p' || true)
+              --output - 2>/dev/null | sed -n -e 's/^Меню агента //p' -e 's/^Sema Desk //p' || true)
             if [ "$have" = "${DESK:-нет}" ]; then
-              echo "Пакет уже с Sema Desk ${DESK:-нет} — пересобирать нечего."
+              echo "Пакет уже с меню агента ${DESK:-нет} — пересобирать нечего."
               build=0
             fi
           fi
@@ -85,7 +85,7 @@ jobs:
           if [ -n "$DESK" ]; then
             gh release download "$DESK" --repo "$DESK_REPO" --dir desk \
               --pattern sema-desk.zip --pattern SHA256SUMS ||
-              echo "у Sema Desk $DESK нет sema-desk.zip — пакет без приложения, агент поставит его сам"
+              echo "у меню агента $DESK нет sema-desk.zip — пакет без приложения, агент поставит его сам"
             echo "$DESK" > desk/sema-desk.version
           fi
       - name: Пакет

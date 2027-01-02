@@ -79,14 +79,13 @@ func TestUnknownRoleGetsNothing(t *testing.T) {
 }
 
 func TestParseRole(t *testing.T) {
-	// «агент» — слово для человека во флаге -role, «житель» — значение
-	// роли на проводе и в базе Сёмы; оба значат одно
-	for _, word := range []string{"агент", "житель"} {
+	// Новое название и прежние значения входа разбираются в один код роли.
+	for _, word := range []string{"Устройство", "устройство", "агент", "житель"} {
 		if r, ok := ParseRole(word); !ok || r != RoleResident {
 			t.Fatalf("%s не разобрался: %v %v", word, r, ok)
 		}
 	}
-	if r, ok := ParseRole("  шлюз \n"); !ok || r != RoleGateway {
+	if r, ok := ParseRole("  Шлюз \n"); !ok || r != RoleGateway {
 		t.Fatalf("шлюз (с пробелами) не разобрался: %v %v", r, ok)
 	}
 	if _, ok := ParseRole("кто-то"); ok {
@@ -94,6 +93,19 @@ func TestParseRole(t *testing.T) {
 	}
 	if _, ok := ParseRole(""); ok {
 		t.Fatalf("пустая строка не должна разбираться как роль")
+	}
+}
+
+func TestRoleLabelsKeepExistingProtocolValues(t *testing.T) {
+	if string(RoleResident) != "житель" || RoleResident.label() != "Устройство" {
+		t.Fatal("устройство: изменился код протокола или подпись")
+	}
+	if string(RoleGateway) != "шлюз" || RoleGateway.label() != "Шлюз" {
+		t.Fatal("шлюз: изменился код протокола или подпись")
+	}
+	_, denied := allowedForRole(RoleResident, []string{CanGateway})
+	if denied[CanGateway] != "способность не положена роли «Устройство»" {
+		t.Fatalf("вывод роли в журнале: %q", denied[CanGateway])
 	}
 }
 
